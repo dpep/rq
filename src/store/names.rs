@@ -211,7 +211,35 @@ pub(super) enum Keys {
 }
 
 impl Keys {
-    /// Every key of this kind the repo holds, from its rows.
+    /// Every key of this kind the repo holds, once each, for a rebuild. Keys
+    /// alike but for case sit together, so a scan's survivors share chunks.
+    fn all(self, conn: &Connection, repository_id: i64) -> Result<Vec<String>> {
+        if self == Keys::Files {
+            return conn
+                .prepare(self.source())?
+                .query_map(params![repository_id], |r| r.get(0))?
+                .collect();
+        }
+        // File by file, as the rows lie: `source` reads them in name order,
+        // a seek apiece.
+        let mut stmt = conn.prepare(
+            "SELECT s.name FROM files f CROSS JOIN symbols s ON s.file_id = f.id \
+             WHERE f.repository_id = ?1",
+        )?;
+        let mut rows = stmt.query(params![repository_id])?;
+        let mut seen: foldhash::HashSet<String> = Default::default();
+        while let Some(row) = rows.next()? {
+            let name = row.get_ref(0)?.as_str()?;
+            if !seen.contains(name) {
+                seen.insert(name.to_owned());
+            }
+        }
+        let mut keys: Vec<String> = seen.into_iter().collect();
+        keys.sort_by_cached_key(|k| (k.to_lowercase(), k.clone()));
+        Ok(keys)
+    }
+
+    /// SQL for every key of this kind the repo holds, from its rows.
     fn source(self) -> &'static str {
         match self {
             Keys::Names => "SELECT DISTINCT name FROM symbols WHERE repository_id = ?1",
@@ -449,10 +477,7 @@ impl Store {
         )?;
         let mut built = 0;
         for kind in [Keys::Names, Keys::Files] {
-            let keys: Vec<String> = tx
-                .prepare(kind.source())?
-                .query_map(params![repository_id], |r| r.get(0))?
-                .collect::<Result<_>>()?;
+            let keys = kind.all(&tx, repository_id)?;
             append(&tx, repository_id, kind, &keys)?;
             built += keys.len();
         }
@@ -812,6 +837,29 @@ mod tests {
         assert!(held(&store, r, Keys::Names).contains(&"WidgetFactory".to_string()));
         store.rebuild_name_index(r.repo).unwrap();
         assert_eq!(held(&store, r, Keys::Names), ["GadgetFactory"]);
+    }
+
+    #[test]
+    fn a_rebuild_holds_what_the_rows_do_with_case_variants_together() {
+        let mut store = Store::open_in_memory().unwrap();
+        let r = repo(&store, "/tmp/a");
+        let other = repo(&store, "/tmp/b");
+        write(&mut store, r, "a.rs", &["widget", "Gadget", "Zed"]);
+        write(&mut store, other, "a.rs", &["Elsewhere"]);
+        write(&mut store, r, "b.rs", &["Widget", "alpha", "Gadget"]);
+        store.rebuild_name_index(r.repo).unwrap();
+        let names = held(&store, r, Keys::Names);
+        assert_eq!(names, ["alpha", "Gadget", "Widget", "widget", "Zed"]);
+        let mut rows: Vec<String> = store
+            .conn
+            .prepare(Keys::Names.source())
+            .unwrap()
+            .query_map([r.repo], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        rows.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+        assert_eq!(names, rows);
     }
 
     #[test]
