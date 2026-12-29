@@ -4525,7 +4525,7 @@ fn a_held_open_batch_that_warmed_sees_an_edit_after_a_short_idle() {
     // warm before it, which on a cold repo outlasts the idle
     let (dir, db) = scratch("batch-warmed");
     let body = "  def run; end\n".repeat(20);
-    for i in 0..3_000 {
+    for i in 0..6_000 {
         fs::write(
             dir.join(format!("w{i:04}.rb")),
             format!("class Widget{i}\n{body}end\n"),
