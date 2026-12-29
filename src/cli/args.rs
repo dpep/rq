@@ -115,8 +115,8 @@ pub(super) fn parse_wait(s: &str) -> std::result::Result<Duration, String> {
 pub(super) fn keyword_kind(token: &str) -> Option<&'static [&'static str]> {
     let word = token.to_ascii_lowercase();
     // a kind's own name, or the keyword a language declares it with
-    let keyword =
-        Kind::from_tag(&word).is_some() || matches!(word.as_str(), "fn" | "interface" | "const");
+    let keyword = Kind::from_tag(&word).is_some()
+        || matches!(word.as_str(), "fn" | "def" | "func" | "interface" | "const");
     keyword.then(|| canonical_kind(&word)).flatten()
 }
 
@@ -169,7 +169,9 @@ pub(super) fn canonical_kind(s: &str) -> Option<&'static [&'static str]> {
     Some(match s.to_ascii_lowercase().as_str() {
         "c" | "class" => &["class"],
         "m" | "method" => &["method"],
-        "f" | "fn" | "func" | "function" => &["function"],
+        "f" | "fn" | "function" => &["function"],
+        // Ruby and Python's `def`, Go's `func`: one keyword declares both
+        "def" | "func" => &["method", "function"],
         "mod" | "module" => &["module"],
         "s" | "struct" => &["struct"],
         // `type` is any named type: an alias, and the structs that languages

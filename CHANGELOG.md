@@ -7,6 +7,23 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Added
+
+- **`rq def NAME` and `rq func NAME` find a method or a function.** Either word
+  works wherever a kind does: leading, in `-k`, in a comma list, with `--show`.
+  `rq def save` used to look for `def` under a path `save` and exit 66.
+
+### Changed
+
+- **A leading `def` or `func` is the kind, not part of the search.** `rq func lib`
+  looks for a method or function named `lib`, as `rq fn lib` does, even when
+  `lib` is a directory; for the name `func` under it, use `rq func -p lib`. A
+  quoted phrase or a line on stdin reads the same way: for names like
+  `func_name`, type `rq func_name`, not `rq 'func name'`.
+- **`-k func` also takes methods.** It meant functions only; `-k fn` still does.
+
 ## 0.62.1 — 2026-12-29
 
 ### Changed

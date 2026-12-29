@@ -148,6 +148,7 @@ each means one thing:
   `class`/`module`/`method`/`function`/`struct`/`enum`/`trait`/`constant`/
   `type`/`variant`/`macro`/`field` (shortcuts `c`/`mod`/`m`/`f`/`s`/`e`/`t`/`const`/`v`,
   comma-separable: `-k m,f`; `interface`, `alias`, `member` and `property` work too).
+  `def` and `func` each mean method or function: `rq def save`.
   The kinds are shared across languages: a Go or TypeScript interface is a
   `trait`, a named type or alias (`type HandlerFunc func(…)`, `type Size = …`)
   a `type`, an enum member (Rust, TypeScript, a Python `Enum`) a `variant`, and

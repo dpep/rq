@@ -114,7 +114,8 @@ struct Cli {
     /// All kinds: class, module, method, function, struct, enum, trait, constant,
     /// type, variant, macro, field. Shortcuts: c, mod, m, f, s, e, t, const, v.
     /// `interface` = trait, `alias` = type, `member` = variant, `property` =
-    /// field; `type` also takes structs. Repeatable or comma-separated.
+    /// field; `type` also takes structs; `def` and `func` each mean method or
+    /// function. Repeatable or comma-separated.
     #[arg(
         help_heading = "Narrow the search",
         short = 'k',
@@ -834,6 +835,12 @@ mod tests {
         // `type` is any named type; `alias` only the alias
         assert_eq!(canonical_kind("type"), Some(&["type", "struct"][..]));
         assert_eq!(canonical_kind("alias"), Some(&["type"][..]));
+        // `def` and `func` declare methods and functions alike; `fn` only the latter
+        for word in ["def", "func"] {
+            assert_eq!(canonical_kind(word), Some(&["method", "function"][..]));
+            assert_eq!(keyword_kind(word), canonical_kind(word));
+        }
+        assert_eq!(canonical_kind("fn"), Some(&["function"][..]));
         assert_eq!(canonical_kind("member"), Some(&["variant"][..]));
         assert_eq!(canonical_kind("property"), Some(&["field"][..]));
         assert_eq!(canonical_kind("macro"), Some(&["macro"][..]));

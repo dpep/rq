@@ -672,6 +672,66 @@ fn a_leading_kind_keyword_filters_like_dash_k() {
 }
 
 #[test]
+fn def_and_func_find_methods_and_functions() {
+    let (dir, db) = scratch("defkw");
+    fs::write(
+        dir.join("a.py"),
+        "class run:\n    pass\n\nclass Widget:\n    def run(self):\n        return 1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.go"),
+        "package b\n\nfunc run() {}\n\nfunc def() {}\n\nfunc (w Widget) Go() {}\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/c.py"), "def func():\n    return 2\n").unwrap();
+    rq(&db, &dir, &["--index"]);
+
+    let kinds = |args: &[&str]| -> Vec<String> {
+        let (code, out) = rq(&db, &dir, &[args, &["-J"]].concat());
+        assert_eq!(code, 0, "{args:?}: {out}");
+        let mut kinds: Vec<_> = out
+            .lines()
+            .map(|l| json(l)["kind"].as_str().unwrap().to_string())
+            .collect();
+        kinds.sort();
+        kinds
+    };
+    for args in [
+        &["def", "run"][..],
+        &["func", "run"],
+        &["def run"],
+        &["run", "-k", "def"],
+        &["run", "-k", "enum,func"],
+    ] {
+        assert_eq!(kinds(args), ["function", "method"], "{args:?}");
+    }
+    assert_eq!(kinds(&["fn", "run"]), ["function"]);
+    assert_eq!(kinds(&["def", "run", "a.py"]), ["method"], "PATH narrows");
+
+    // alone, or with a -k, the word is a name; with a word after it, a kind
+    for (args, name) in [
+        (&["def"][..], "def"),
+        (&["func"], "func"),
+        (&["func", "lib", "-k", "fn"], "func"),
+        (&["func", "-p", "lib"], "func"),
+    ] {
+        let (code, out) = rq(&db, &dir, &[args, &["-J"]].concat());
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert_eq!(json(out.lines().next().unwrap())["name"], name, "{args:?}");
+    }
+    for word in ["fn", "func"] {
+        let (code, out) = rq(&db, &dir, &[word, "lib", "-J"]);
+        assert_eq!(code, 1, "no function is named lib: {out}");
+    }
+
+    let (code, out) = rq(&db, &dir, &["--show", "def", "Widget.run"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("return 1"), "{out}");
+}
+
+#[test]
 fn a_search_does_not_leak_another_indexed_repo() {
     // two repos in one index; a query from inside repo A must never surface repo
     // B's definitions — the reported leak. `--all-repos` opts back into both.
