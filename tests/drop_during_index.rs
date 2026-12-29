@@ -1,13 +1,14 @@
-//! A `--drop` fired while an `--index` is still enumerating the tree sees the
-//! pass and refuses (D64). A `git` shim on the index's `PATH` holds it inside
-//! its enumeration (`git ls-files`) until the drop has answered, so the
-//! window is deterministic rather than a few milliseconds wide.
+//! A `--drop` fired while a pass is still enumerating the tree (D64). A `git`
+//! shim on the pass's `PATH` holds it inside its enumeration (`git ls-files`)
+//! until the drop has answered, so the window is deterministic rather than a
+//! few milliseconds wide.
 
 mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{Scratch, code, git_cmd, rq_both, rq_cmd};
@@ -47,9 +48,9 @@ PATH="$RQ_TEST_REAL_PATH" exec git "$@"
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-#[test]
-fn a_drop_while_an_index_enumerates_is_refused() {
-    let scratch = Scratch::new("drop-enum").canonical();
+/// A committed repo holding `class Widget`, and its database.
+fn repo(label: &str) -> (Scratch, PathBuf, PathBuf) {
+    let scratch = Scratch::new(label).canonical();
     let dir = scratch.join("repo");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("a.rb"), "class Widget\nend\n").unwrap();
@@ -69,25 +70,30 @@ fn a_drop_while_an_index_enumerates_is_refused() {
         assert!(git_cmd(&dir).args(args).status().unwrap().success());
     }
     let db = scratch.db();
+    (scratch, dir, db)
+}
+
+/// `rq` with `args`, held inside its enumeration until the gate drops.
+fn held(scratch: &Scratch, dir: &Path, db: &Path, args: &[&str]) -> (Gate, Child) {
     let bin = scratch.join("bin");
     shim(&bin);
     let gate = Gate(scratch.join("gate"));
     fs::create_dir_all(&gate.0).unwrap();
     let real = std::env::var("PATH").unwrap_or_default();
-
-    let mut index = rq_cmd(&db, &dir)
-        .args(["--index"])
+    let mut child = rq_cmd(db, dir)
+        .args(args)
         .env("PATH", format!("{}:{real}", bin.display()))
         .env("RQ_TEST_REAL_PATH", &real)
         .env("RQ_TEST_GATE", &gate.0)
         .env("RQ_WARM_DETACH", "0")
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let start = Instant::now();
     while !gate.entered() {
         assert!(
-            index.try_wait().unwrap().is_none(),
-            "the index finished without enumerating through git"
+            child.try_wait().unwrap().is_none(),
+            "finished without enumerating through git"
         );
         assert!(
             start.elapsed() < Duration::from_secs(20),
@@ -95,6 +101,13 @@ fn a_drop_while_an_index_enumerates_is_refused() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    (gate, child)
+}
+
+#[test]
+fn a_drop_while_an_index_enumerates_is_refused() {
+    let (scratch, dir, db) = repo("drop-enum");
+    let (gate, mut index) = held(&scratch, &dir, &db, &["--index"]);
 
     let (dropped, out, err) = rq_both(&db, &dir, &["--drop"]);
     drop(gate);
@@ -107,4 +120,32 @@ fn a_drop_while_an_index_enumerates_is_refused() {
 
     let out = rq_cmd(&db, &dir).args(["--drop"]).output().unwrap();
     assert_eq!(code(&out), 0, "and once it has, the drop goes ahead");
+}
+
+/// A drop that read the marks before the search's pass left its own ends that
+/// pass, and nothing else is indexing: the search indexes again within its
+/// wait, rather than give up as `warming`.
+#[test]
+fn a_cold_search_outlasts_a_drop_under_its_pass() {
+    let (scratch, dir, db) = repo("drop-search");
+    let (gate, search) = held(&scratch, &dir, &db, &["Widget", "--json"]);
+
+    // registered since, so the dropped checkout comes back under a new row id
+    let other = scratch.join("other");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(rq_both(&db, &other, &["--index"]).0, 0);
+    let unmarked = rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key LIKE 'pass:%'", [])
+        .unwrap();
+    assert_eq!(unmarked, 1, "the search's pass is under way");
+    let (dropped, out, err) = rq_both(&db, &dir, &["--drop"]);
+    assert_eq!(dropped, 0, "{out}{err}");
+    assert!(out.starts_with("dropped"), "{out}");
+    drop(gate);
+
+    let found = search.wait_with_output().unwrap();
+    let answer = String::from_utf8_lossy(&found.stdout);
+    assert_eq!(code(&found), 0, "{answer}");
+    assert!(answer.contains("a.rb"), "{answer}");
 }
