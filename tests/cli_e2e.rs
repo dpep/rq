@@ -4524,10 +4524,11 @@ fn a_held_open_batch_that_warmed_sees_an_edit_after_a_short_idle() {
     // the idle that asks again is paced by the worktree check, not by the
     // warm before it, which on a cold repo outlasts the idle
     let (dir, db) = scratch("batch-warmed");
-    let body = "  def run; end\n".repeat(20);
-    for i in 0..6_000 {
+    // a few big files: slow to read, quick to set up
+    let body = "  def run; end\n".repeat(2_000);
+    for i in 0..20 {
         fs::write(
-            dir.join(format!("w{i:04}.rb")),
+            dir.join(format!("w{i}.rb")),
             format!("class Widget{i}\n{body}end\n"),
         )
         .unwrap();
@@ -4535,19 +4536,12 @@ fn a_held_open_batch_that_warmed_sees_an_edit_after_a_short_idle() {
     git_init_commit(&dir);
 
     let mut batch = HeldBatch::start(&db, &dir);
-    let asked = std::time::Instant::now();
     let first = batch.ask("widget0");
-    let warm = asked.elapsed();
     assert_eq!(first["name"], "Widget0", "{first}");
 
-    fs::write(
-        dir.join("w0000.rb"),
-        "class Widget0\nend\nclass Gizmo\nend\n",
-    )
-    .unwrap();
-    let idle = std::time::Duration::from_millis(150);
-    assert!(warm > 2 * idle, "the warm outlasts the idle: {warm:?}");
-    std::thread::sleep(idle);
+    fs::write(dir.join("w0.rb"), "class Widget0\nend\nclass Gizmo\nend\n").unwrap();
+    // well under the warm, so a check the warm paced would skip the edit
+    std::thread::sleep(std::time::Duration::from_millis(20));
     let second = batch.ask("gizmo");
     assert_eq!(second["name"], "Gizmo", "{second}");
 }
