@@ -524,20 +524,18 @@ mod tests {
     #[test]
     fn a_claim_gives_the_connection_back_its_own_wait() {
         let (dir, mut store) = store("waits");
-        store
-            .wait_out_writers(Duration::from_secs(20), None)
-            .unwrap();
+        // shorter than a search's here, to tell the two apart without the wait
+        let wait = Duration::from_millis(50);
+        store.wait_out_writers(wait, None).unwrap();
         assert!(store.claim_cleanup(NOW, INTERVAL).unwrap());
         let writer = rusqlite::Connection::open(dir.join("rq.db")).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let holder = std::thread::spawn(move || {
-            // past BUSY_WAIT, inside the pass's wait
-            std::thread::sleep(super::super::BUSY_WAIT + Duration::from_millis(500));
-            writer.execute_batch("ROLLBACK").unwrap();
-        });
+        let started = std::time::Instant::now();
         let wrote = store.conn.execute("INSERT INTO meta VALUES ('k', 'v')", []);
-        holder.join().unwrap();
-        wrote.expect("the pass's wait, not a search's");
+        let waited = started.elapsed();
+        assert!(wrote.is_err(), "the writer still holds the lock");
+        assert!(waited >= wait, "waits at all: {waited:?}");
+        assert!(waited < super::super::BUSY_WAIT, "a search's: {waited:?}");
     }
 
     /// A store laid down before an index joined the schema is due for a pass

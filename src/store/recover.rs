@@ -500,17 +500,17 @@ mod tests {
     #[test]
     fn only_the_newest_set_aside_copy_is_kept() {
         let dir = Dir::new("one-copy");
-        for _ in 0..2 {
-            std::fs::write(dir.db(), "garbage ".repeat(1000)).unwrap();
-            let _ = std::fs::remove_file(with_suffix(&dir.db(), "-wal"));
-            drop(Store::open(&dir.db()).unwrap());
-            std::thread::sleep(Duration::from_millis(1100));
-        }
+        // a copy is named for the second it was set aside in
+        let older = with_suffix(&dir.db(), ".broken-1");
+        std::fs::write(&older, "garbage").unwrap();
+        std::fs::write(dir.db(), "garbage ".repeat(1000)).unwrap();
+        drop(Store::open(&dir.db()).unwrap());
         let copies = siblings(&dir.db())
             .into_iter()
             .filter(|p| file_name(p).contains(".broken-") && !file_name(p).ends_with("-wal"))
             .count();
         assert_eq!(copies, 1);
+        assert!(!older.try_exists().unwrap());
     }
 
     #[test]
