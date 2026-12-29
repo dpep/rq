@@ -417,7 +417,7 @@ pub(crate) fn phase_secs(since: i64) -> i64 {
 pub(crate) const FINISHING: &str = Phase::Finishing.as_str();
 
 /// How long a write waits out another writer before failing "locked".
-const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long a bookkeeping write (a usage count, a cache a later call can
 /// rebuild) waits out another writer before it's skipped: a pass's batch

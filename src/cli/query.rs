@@ -119,7 +119,9 @@ const PROGRESS_REDRAW: Duration = Duration::from_millis(120);
 /// to the index. A live pass commits many times a second, and pauses under a
 /// second between batches (a 97k-file rebuild, name index included); a
 /// stopped one, or a crashed pass's mark on a reused pid, never commits again.
-const INDEXER_STALL: Duration = Duration::from_secs(5);
+fn indexer_stall() -> Duration {
+    env_budget("RQ_INDEXER_STALL_MS", 5_000)
+}
 
 /// Everything `rq <query>` needs, bundled from the parsed CLI flags.
 pub(super) struct SearchArgs<'a> {
@@ -736,7 +738,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                 }
                 let own =
                     indexer.is_some() && !warm_done.load(std::sync::atomic::Ordering::Relaxed);
-                let stalled = !own && last_write.elapsed() >= INDEXER_STALL;
+                let stalled = !own && last_write.elapsed() >= indexer_stall();
                 // Our own warm ending says nothing about the index while
                 // another process is still filling it.
                 let indexing = own

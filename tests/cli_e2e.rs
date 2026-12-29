@@ -9,7 +9,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Scratch, git_cmd, rq, rq_both, rq_cmd};
+use common::{Scratch, git_cmd, rq, rq_at_terminal, rq_both, rq_cmd};
 
 /// A fresh repo dir for this test, removed on drop, and a db path beside it.
 fn scratch(label: &str) -> (Scratch, PathBuf) {
@@ -5481,7 +5481,7 @@ fn hold_as_another_indexer(db: &Path, dir: &Path) -> (rusqlite::Connection, Stri
 #[test]
 fn an_explicit_wait_bounds_an_interactive_search_while_another_process_indexes() {
     // Unbounded, an interactive search follows the other indexer until it
-    // finishes or stalls (INDEXER_STALL, 5s): the test holds its write lock
+    // finishes or stalls (`indexer_stall`, 5s): the test holds its write lock
     // and writes nothing. `--wait 1s` must end the polling well short of that.
     use std::io::{BufRead, Read};
     let (dir, db) = prefix_and_exact("wait-tty");
@@ -6113,74 +6113,19 @@ fn an_untracked_file_an_explicit_index_read_survives_a_warm_completing_the_check
 #[test]
 fn an_explicit_index_waits_out_another_writer_holding_the_lock_a_while() {
     // a cold pass's end rebuilds the name index in one transaction, which on
-    // a large repo holds the lock past a search's busy timeout
+    // a large repo holds the lock past a search's busy timeout. Only a pass's
+    // longer wait says it's waiting.
     let (dir, db) = prefix_and_exact("index-waits");
     rq(&db, &dir, &["--index", "app"]);
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(4500));
+
+    let cue = "waiting for another rq";
+    let (code, out, err) = rq_at_terminal(&db, &dir, &["--index"], &[], cue, |_| {
         conn.execute_batch("COMMIT").unwrap();
     });
-
-    let (code, out, err) = rq_full(&db, &dir, &["--index", "--json"], &[], None);
-    holder.join().unwrap();
-    assert_eq!(code, 0, "{out}{err}");
-}
-
-/// Run `rq` at a pretend terminal from `cwd`, sending SIGINT after `interrupt`
-/// if given, and killing it past `cap`. (exit code, elapsed, stdout, stderr);
-/// no code when it was killed.
-fn rq_at_terminal(
-    db: &Path,
-    cwd: &Path,
-    args: &[&str],
-    interrupt: Option<std::time::Duration>,
-    cap: std::time::Duration,
-) -> (Option<i32>, std::time::Duration, String, String) {
-    use std::io::Read;
-    let start = std::time::Instant::now();
-    let mut child = rq_cmd(db, cwd)
-        .args(args)
-        .env("RQ_ASSUME_INTERACTIVE", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run rq");
-    let drain = |mut r: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = r.read_to_string(&mut s);
-            s
-        })
-    };
-    let out = drain(Box::new(child.stdout.take().unwrap()));
-    let err = drain(Box::new(child.stderr.take().unwrap()));
-    let mut signalled = false;
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break Some(s);
-        }
-        if !signalled && interrupt.is_some_and(|after| start.elapsed() >= after) {
-            // SAFETY: SIGINT to our own child, which `try_wait` just saw running.
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
-            signalled = true;
-        }
-        if start.elapsed() > cap {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    let elapsed = start.elapsed();
-    (
-        status.and_then(|s| s.code()),
-        elapsed,
-        out.join().unwrap(),
-        err.join().unwrap(),
-    )
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.contains(cue), "{err}");
 }
 
 #[test]
@@ -6188,33 +6133,29 @@ fn across_checkouts_a_terminal_search_shows_the_indexer_it_follows_and_leaves_on
     // another process marks a pass over `other` and writes nothing more —
     // stopped, or a crashed pass's mark on a reused pid
     let (other, here, db) = complete_here_partial_elsewhere("all-tty-stall");
+    let cue = format!("indexing {}", other.file_name().unwrap().display());
 
-    let (code, waited, out, err) = rq_at_terminal(
-        &db,
-        &here,
-        &["-a", "widget"],
-        None,
-        std::time::Duration::from_secs(25),
-    );
-    assert_eq!(code, Some(2), "after {waited:?}: {err}");
-    assert!(waited < std::time::Duration::from_secs(15), "{waited:?}");
+    // past the pause a progress line waits for
+    let stall = [("RQ_INDEXER_STALL_MS", "1500")];
+    let args = ["-a", "widget"];
+    let (code, out, err) = rq_at_terminal(&db, &here, &args, &stall, &cue, |_| {});
+    assert_eq!(code, Some(2), "{err}");
     assert!(out.contains("widget_maker"), "{out}");
-    let label = other.file_name().unwrap().to_string_lossy();
-    assert!(err.contains(&format!("indexing {label}")), "{err}");
+    assert!(err.contains(&cue), "{err}");
 }
 
 #[test]
 fn across_checkouts_ctrl_c_at_a_terminal_prints_what_is_known() {
     let (_other, here, db) = complete_here_partial_elsewhere("all-tty-int");
 
-    let (code, waited, out, err) = rq_at_terminal(
-        &db,
-        &here,
-        &["-a", "widget"],
-        Some(std::time::Duration::from_millis(1500)),
-        std::time::Duration::from_secs(25),
-    );
-    assert_eq!(code, Some(2), "after {waited:?}: {err}");
+    // so only the signal ends it
+    let patient = [("RQ_INDEXER_STALL_MS", "600000")];
+    let args = ["-a", "widget"];
+    let (code, out, err) = rq_at_terminal(&db, &here, &args, &patient, "indexing", |rq| {
+        // SAFETY: SIGINT to our own child, not yet waited on.
+        unsafe { libc::kill(rq.id() as libc::pid_t, libc::SIGINT) };
+    });
+    assert_eq!(code, Some(2), "{err}");
     assert!(out.contains("widget_maker"), "{out}");
 }
 

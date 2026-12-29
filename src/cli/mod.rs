@@ -492,6 +492,11 @@ mod tests {
     use crate::tests::support::Scratch;
 
     #[test]
+    fn a_pass_waits_out_a_writer_longer_than_a_search_does() {
+        assert!(warm::writer_wait() > crate::store::BUSY_WAIT * 2);
+    }
+
+    #[test]
     fn the_anchor_help_names_no_language() {
         // What reaches what, and how far privacy goes, is each plugin's to
         // declare; help that spells it out goes wrong when a plugin changes.

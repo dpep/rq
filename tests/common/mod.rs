@@ -4,10 +4,13 @@
 #![allow(dead_code, reason = "each test binary uses its own subset")]
 
 use std::fs;
+use std::io::Read;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 /// The built binary, run from `cwd` against the database at `db`. Warming
 /// runs as in production, detached child and all, except that rq waits for
@@ -101,10 +104,9 @@ pub(crate) fn rq_bounded(
     args: &[&str],
     env: &[(&str, &str)],
     stdin: Option<&str>,
-    limit: std::time::Duration,
+    limit: Duration,
 ) -> Option<(i32, String)> {
     use std::io::Write;
-    use std::process::Stdio;
     let mut child = rq_cmd(db, cwd)
         .args(args)
         .envs(env.iter().copied())
@@ -125,16 +127,16 @@ pub(crate) fn rq_bounded(
             .expect("stdin piped")
             .write_all(input.as_bytes());
     }
-    let deadline = std::time::Instant::now() + limit;
+    let deadline = Instant::now() + limit;
     let hung = loop {
         if child.try_wait().expect("poll rq").is_some() {
             break false;
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             let _ = child.kill();
             break true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
     };
     let out = child.wait_with_output().expect("rq exits");
     (!hung).then(|| {
@@ -143,6 +145,62 @@ pub(crate) fn rq_bounded(
             String::from_utf8_lossy(&out.stdout).into_owned(),
         )
     })
+}
+
+/// Run rq as at a terminal and, once its stderr holds `cue`, call `then` on
+/// the running child: a test acts when rq says where it is, not after a guess
+/// at how long getting there takes. Its exit code (`None` when it was killed
+/// after a minute), stdout and stderr.
+pub(crate) fn rq_at_terminal(
+    db: &Path,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    cue: &str,
+    then: impl FnOnce(&Child),
+) -> (Option<i32>, String, String) {
+    let mut child = rq_cmd(db, cwd)
+        .args(args)
+        .env("RQ_ASSUME_INTERACTIVE", "1")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run rq");
+    let mut stderr = child.stderr.take().expect("stderr piped");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // by the read, not the line: progress redraws one line in place
+        let mut buf = [0; 4096];
+        while let Ok(n @ 1..) = stderr.read(&mut buf) {
+            let _ = tx.send(buf[..n].to_vec());
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut said = Vec::new();
+    let mut then = Some(then);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(more) => said.extend(more),
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                break;
+            }
+        }
+        if String::from_utf8_lossy(&said).contains(cue)
+            && let Some(then) = then.take()
+        {
+            then(&child);
+        }
+    }
+    let out = child.wait_with_output().expect("rq exits");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
 }
 
 /// A FIFO at `path`. On drop it releases any reader still blocked opening it,
@@ -173,7 +231,7 @@ impl Drop for Fifo {
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&self.0);
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -236,7 +294,7 @@ impl Drop for Scratch {
         for _ in 0..600 {
             match fs::remove_dir_all(&self.root) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
                 _ => return,
             }

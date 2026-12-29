@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Scratch, git_cmd, rq, rq_both, rq_cmd};
+use common::{Scratch, git_cmd, rq, rq_at_terminal, rq_both, rq_cmd};
 
 /// A directory holding `repos` git repos, each one class, and the database.
 fn repos(label: &str, repos: &[&str]) -> Scratch {
@@ -194,13 +194,13 @@ fn a_drop_waits_out_a_long_writer() {
     assert_eq!(rq(&db, &dir.join("a"), &["--index"]).0, 0);
     let writer = rusqlite::Connection::open(&db).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let holder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(3500));
+    // only a pass's wait, longer than a search's, says it's waiting
+    let cue = "waiting for another rq";
+    let (code, out, err) = rq_at_terminal(&db, &dir.join("a"), &["--drop"], &[], cue, |_| {
         writer.execute_batch("ROLLBACK").unwrap();
     });
-    let (code, out) = rq(&db, &dir.join("a"), &["--drop", "--json"]);
-    holder.join().unwrap();
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.contains(cue), "{err}");
 }
 
 /// A cleanup that finds another rq indexing leaves the pages and asks again

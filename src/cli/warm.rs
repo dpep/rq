@@ -504,7 +504,7 @@ pub(super) fn wait_budget() -> Duration {
 /// Read a budget (milliseconds) from an env var, else the default. The env knobs
 /// exist mainly for testing — a tiny budget reproduces large-repo warming
 /// behavior on a small repo.
-fn env_budget(var: &str, default_ms: u64) -> Duration {
+pub(super) fn env_budget(var: &str, default_ms: u64) -> Duration {
     let ms = std::env::var(var)
         .ok()
         .and_then(|v| v.parse().ok())
