@@ -26,11 +26,14 @@ Always ask for JSON:
 rq <name> --json
 ```
 
-Reading the definition rather than just locating it? Use `--show`. When the top
-match's confidence is at least 0.85 (before a `warming` result scales it down
-for the share read) it adds a `body` field with the full source; otherwise it
-returns the ranked list. One call does the search and the read, so prefer it
-over a search followed by a separate file read:
+Reading the definition rather than just locating it? Use `--show`: one call does
+the search and the read, so prefer it over a search followed by a separate file
+read. Each definition it prints carries its full source as `body`. A clear match
+comes alone, as one object. Several exact matches about as good all come, as an
+array, when they total 100 lines or fewer: pick by `file` and `parent`. Otherwise
+you get the ranked list, an array with no `body`. `not_shown` counts namesakes left
+out for a better match (in tests, or nested in another scope); drop `--show` to
+list them, or name the owner (`Admin::Account`) to read one.
 
 ```sh
 rq WidgetProcessor --show --json
@@ -38,7 +41,8 @@ rq WidgetProcessor --show --json
 
 Want several bodies, where you'd otherwise reach for `rg -A`? Separate the
 names with commas. A path, `-k` or leading kind applies to all of them. Use
-`--ndjson` (`--json` is refused): every row carries the `query` it answers, and
+`--ndjson` (`--json` is refused): every row carries the `query` it answers (a name
+with several good matches has several rows), and
 a miss is `{"query": …, "status": "no_match"}`. Exit 0 means at least one
 matched, so check each row.
 

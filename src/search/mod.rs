@@ -431,6 +431,10 @@ pub(crate) struct Hit {
     /// The full definition source (`line..=end_line`), filled only by `--show`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// How many other definitions of this name `--show` left out for a clearly
+    /// better match. Omitted when none, and off `--show`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub not_shown: usize,
     /// How many places declare this name, when more than one folded together
     /// (a reopened Ruby module, a Rust type with `impl` blocks in several
     /// files). Absent when the definition is declared once.
@@ -500,6 +504,10 @@ pub(crate) struct Matches {
 /// A definition declared exactly once needs no count in the output.
 fn is_one(n: &usize) -> bool {
     *n <= 1
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Read-through to the window, so a caller that only wants the results reads
@@ -709,6 +717,78 @@ const TOP_LEVEL_BONUS: f64 = 10.0;
 /// outweighs most of what a longer body adds; still less than a `stub` or
 /// `field` gives up, or than one more scope segment earns.
 const WHOLE_SCOPE_BONUS: f64 = 40.0;
+
+/// Confidence at or above which `--show` prints the top match alone, and the
+/// lead at which it counts another as clearly beaten.
+const SHOW_CONFIDENCE: f64 = 0.85;
+
+/// How many lines of source `--show` prints when several matches are good.
+/// One clear match prints whatever its length.
+const SHOW_LINES: i64 = 100;
+
+/// Which of `hits`, ranked, `--show` prints in full: the top one when it is
+/// clear, else it and every match it doesn't clearly beat, when all are exact,
+/// at most `most`, and short. Empty when neither holds, so one of several good
+/// matches is never printed as if it were the only one.
+pub(crate) fn to_show(hits: &[Hit], most: usize) -> Vec<usize> {
+    let Some(top) = hits.first() else {
+        return Vec::new();
+    };
+    if top.confidence >= SHOW_CONFIDENCE {
+        return vec![0];
+    }
+    let good: Vec<usize> = (0..hits.len())
+        .filter(|&i| i == 0 || !clearly_beats(top, &hits[i]))
+        .collect();
+    let exact = |&i: &usize| score::match_quality(&hits[i].features) >= 1.0;
+    let lines = |&i: &usize| hits[i].end_line.map_or(1, |end| end - hits[i].line + 1);
+    let short = good.iter().map(lines).sum::<i64>() <= SHOW_LINES;
+    if good.iter().all(exact) && (good.len() == 1 || good.len() <= most && short) {
+        good
+    } else {
+        Vec::new()
+    }
+}
+
+fn clearly_beats(top: &Hit, other: &Hit) -> bool {
+    outnamed(top, other) || score::confidence(top.score, 1.0, Some(other.score)) >= SHOW_CONFIDENCE
+}
+
+/// Does the query name `top` in full and `other` only by its tail? Only where
+/// the language records whole namespaces: a Rust or JavaScript type can look
+/// top-level because its module isn't recorded.
+fn outnamed(top: &Hit, other: &Hit) -> bool {
+    let whole = |h: &Hit| h.features.iter().any(|f| f.name == "top_level");
+    let is_type = |h: &Hit| score::is_primary_kind(&h.kind);
+    whole(top)
+        && !whole(other)
+        && top.name == other.name
+        && crate::lang::records_namespaces(&top.language)
+        && is_type(top) == is_type(other)
+}
+
+/// The definitions of the top match's name that `shown` leaves out, counted by
+/// what held them back.
+pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static str)> {
+    let top = &hits[0];
+    let mut counts = [
+        (0, "in tests, examples or generated code"),
+        (0, "nested in another scope"),
+        (0, "ranked lower"),
+    ];
+    for (i, h) in hits.iter().enumerate() {
+        if h.name != top.name || shown.contains(&i) {
+            continue;
+        }
+        let why = match h {
+            h if secondary(h) => 0,
+            h if outnamed(top, h) => 1,
+            _ => 2,
+        };
+        counts[why].0 += 1;
+    }
+    counts.into_iter().filter(|(n, _)| *n > 0).collect()
+}
 
 /// Anything above zero is worth showing; below it, only a wrong answer.
 fn found(m: &Matches) -> bool {
@@ -1183,6 +1263,7 @@ fn to_hit(c: SymbolRow, scored: score::Scored) -> Hit {
         features: scored.features,
         signature: None,
         body: None,
+        not_shown: 0,
         declarations: 1,
         also_in: Vec::new(),
         total: 0, // filled from the final result set before output
@@ -1219,6 +1300,7 @@ mod tests {
             source: Source::Index,
             features: Vec::new(),
             body: None,
+            not_shown: 0,
             declarations: 1,
             also_in: Vec::new(),
             total: 0,
@@ -1500,6 +1582,7 @@ mod tests {
             features: vec![],
             signature: None,
             body: None,
+            not_shown: 0,
             declarations: 1,
             also_in: Vec::new(),
             total: 0,
@@ -1567,6 +1650,7 @@ mod tests {
             },
             signature: None,
             body: None,
+            not_shown: 0,
             declarations: 1,
             also_in: Vec::new(),
             total: 0,
@@ -1703,6 +1787,7 @@ mod tests {
             },
             signature: None,
             body: None,
+            not_shown: 0,
             declarations: 1,
             also_in: Vec::new(),
             total: 0,

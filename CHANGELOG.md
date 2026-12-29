@@ -9,6 +9,18 @@ and aren't listed; see `git log` for those.
 
 ## Unreleased
 
+### Added
+
+- **`--show` prints every good match when there are a few.** `rq --show settle` with
+  one in `Cart` and one in `Order` prints both, each under its path and owner, where
+  it used to print the list. They must be exact matches, together 100 lines or fewer
+  and within `--limit`; past that you still get the list. With `--json` several come
+  as an array of rows with `body`: a script that took any array for "nothing clear
+  enough" should check for `body`.
+- **`--show` says what it left out.** Other definitions of the name are counted on
+  stderr with why (in tests, nested in another scope, ranked lower), and in JSON as
+  `not_shown`.
+
 ### Changed
 
 - **`method`, `function`, `fn`, `func` and `def` are one filter: a method or a
@@ -18,6 +30,8 @@ and aren't listed; see `git log` for those.
 - **An owner typed in full beats one that only ends in it.** `rq 'Account#open?'`
   ranks `Account`'s own method above `Admin::Account`'s, where the two used to
   tie and the longer body or the first path won.
+- **`--show` prints the Ruby definition you named in full.** `rq --show Account` prints
+  the top-level class even when other `Account`s are nested in other scopes.
 
 ## 0.62.2 — 2026-12-29
 

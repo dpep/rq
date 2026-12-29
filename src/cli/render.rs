@@ -1,9 +1,9 @@
-//! Printing results to a terminal: highlighted rows, `--show`'s body, and the progress line.
+//! Printing results to a terminal: highlighted rows, `--show`'s bodies, and the progress line.
 
 use super::*;
 
 /// Print the ranked results (JSON array, NDJSON lines, or highlighted text).
-/// `unshown`: a `--show` found no single confident match to print instead.
+/// `unshown`: a `--show` found no match clear enough to print instead.
 pub(super) fn render_hits(
     args: &SearchArgs,
     hits: &[crate::search::Hit],
@@ -13,18 +13,7 @@ pub(super) fn render_hits(
     // sub-50 ms budget is about the first answer. A change that speeds the
     // total while delaying this one is a regression.
     let render_span = crate::profile::span("render");
-    if args.batch {
-        let rows: Vec<Tagged> = hits
-            .iter()
-            .map(|hit| Tagged {
-                query: args.echo,
-                hit,
-            })
-            .collect();
-        emit_rows(args.out, &rows)?;
-    } else {
-        emit_rows(args.out, hits)?;
-    }
+    emit_hits(args, hits)?;
     if args.out != Output::Text {
         return Ok(());
     }
@@ -41,20 +30,7 @@ pub(super) fn render_hits(
         );
     }
     for hit in hits {
-        // highlight the chars the query matched — in the name, the
-        // filename, and the definition line (great for fuzzy matches)
-        let name = hl(&hit.name, query, c);
-        let qualified = match &hit.parent {
-            Some(p) => format!("{name} · {p}"),
-            None => name,
-        };
-        println!(
-            "{}:{}  {} {}",
-            hl_path(&hit.file, query, c),
-            hit.line,
-            kind_label(&hit.kind, hit.singleton),
-            qualified
-        );
+        println!("{}", heading(hit, query, c));
         if let Some(sig) = &hit.signature {
             println!("    {}", hl(sig, query, c));
         }
@@ -121,11 +97,6 @@ pub(super) fn read_signature(path: &std::path::Path, line: i64) -> Option<String
     signature_in(&src.lines().collect::<Vec<_>>(), line)
 }
 
-/// Confidence at or above which `--show` prints a body instead of a list. Exact
-/// (1.0) and a unique prefix (0.9) clear it; a fuzzy or tied match does not — so
-/// `--show` never prints a definition it isn't sure about.
-const SHOW_CONFIDENCE: f64 = 0.85;
-
 /// One stream, many questions: a row tagged with the query it answers, the
 /// same way `no_match_code` already tags a miss.
 #[derive(serde::Serialize)]
@@ -135,62 +106,79 @@ struct Tagged<'a> {
     hit: &'a crate::search::Hit,
 }
 
-/// `--show`: if the top hit is confident, read and print its full source span
-/// and return the exit code; otherwise return `None` to fall through to the
-/// ranked list. Emits a single object in JSON/NDJSON (with a `body` field).
-pub(super) fn show_top_definition(
+/// `--show`: print each hit's full source span. JSON adds it as `body`: one
+/// object for a single match, the list's shape for several.
+pub(super) fn show_definitions(
     args: &SearchArgs,
     hits: &mut [crate::search::Hit],
-    ranked: f64,
-) -> Option<Result<(), Failure>> {
-    let top = hits.first()?;
-    if ranked < SHOW_CONFIDENCE {
-        return None; // ambiguous / weak — let the caller list candidates
+    left_out: &[(usize, &str)],
+) -> Result<(), Failure> {
+    for hit in hits.iter_mut() {
+        let end = hit.end_line.unwrap_or(hit.line);
+        hit.body = hit.root.as_deref().and_then(|root| {
+            let path = std::path::Path::new(root).join(&hit.file);
+            span_in(&crate::index::read_source(&path).ok()?, hit.line, end)
+        });
+        hit.not_shown = left_out.iter().map(|(n, _)| n).sum();
     }
-    let end = top.end_line.unwrap_or(top.line);
-    let body = top.root.as_deref().and_then(|root| {
-        let src = crate::index::read_source(&std::path::Path::new(root).join(&top.file)).ok()?;
-        span_in(&src, top.line, end)
-    });
-    hits[0].body = body;
-    let top = &hits[0];
-    let query = args.query;
-    // fail loudly on a serialize error, like every other JSON path
-    let code = match args.out {
-        out @ (Output::Json | Output::Ndjson) if args.batch => emit_json(
-            out,
-            &Tagged {
-                query: args.echo,
-                hit: top,
-            },
-        ),
-        out @ (Output::Json | Output::Ndjson) => emit_json(out, top),
-        Output::Text => {
-            let color = match_color();
-            let c = color.as_deref();
-            let name = hl(&top.name, query, c);
-            let qualified = match &top.parent {
-                Some(p) => format!("{name} · {p}"),
-                None => name,
-            };
-            println!(
-                "{}:{}  {} {}",
-                hl_path(&top.file, query, c),
-                top.line,
-                kind_label(&top.kind, top.singleton),
-                qualified
-            );
-            match (&top.body, &top.signature) {
-                (Some(body), _) => println!("{body}"),
-                // end_line unknown (pre-v4 row) → at least the definition line
-                (None, Some(sig)) => println!("{sig}"),
-                (None, None) => {}
-            }
-            Ok(())
+    if args.out != Output::Text {
+        return match hits {
+            [only] if !args.batch => emit_json(args.out, only),
+            _ => emit_hits(args, hits),
+        };
+    }
+    let color = match_color();
+    let c = color.as_deref();
+    for (i, hit) in hits.iter().enumerate() {
+        if i > 0 {
+            println!();
         }
-    };
+        println!("{}", heading(hit, args.query, c));
+        // end_line unknown (pre-v4 row) → at least the definition line
+        if let Some(source) = hit.body.as_ref().or(hit.signature.as_ref()) {
+            println!("{source}");
+        }
+    }
+    if !left_out.is_empty() {
+        let total: usize = left_out.iter().map(|(n, _)| n).sum();
+        let why: Vec<String> = left_out.iter().map(|(n, w)| format!("{n} {w}")).collect();
+        eprintln!(
+            "rq: {total} more named {} not shown ({}); drop --show to list them",
+            hits[0].name,
+            why.join(", ")
+        );
+    }
+    Ok(())
+}
 
-    Some(code)
+/// The hits as JSON rows, each tagged with the query it answers in a batch.
+fn emit_hits(args: &SearchArgs, hits: &[crate::search::Hit]) -> Result<(), Failure> {
+    if !args.batch {
+        return emit_rows(args.out, hits);
+    }
+    let rows: Vec<Tagged> = hits
+        .iter()
+        .map(|hit| Tagged {
+            query: args.echo,
+            hit,
+        })
+        .collect();
+    emit_rows(args.out, &rows)
+}
+
+/// A result's `file:line  kind name · parent` line, matched chars lit.
+fn heading(hit: &crate::search::Hit, query: &str, c: Option<&str>) -> String {
+    let name = hl(&hit.name, query, c);
+    let qualified = match &hit.parent {
+        Some(p) => format!("{name} · {p}"),
+        None => name,
+    };
+    format!(
+        "{}:{}  {} {qualified}",
+        hl_path(&hit.file, query, c),
+        hit.line,
+        kind_label(&hit.kind, hit.singleton),
+    )
 }
 
 /// Lines `start..=end` (1-based, inclusive) of already-read `content`, joined —

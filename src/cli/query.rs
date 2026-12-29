@@ -669,7 +669,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // Rank one deeper than asked: confidence is a comparison against the
     // runner-up, so normalizing over the returned window made `-l 1` read 1.0
     // every time — and that reading is what gates `--show`.
-    let rank_limit = limit.max(2);
+    // `--show` also asks which others are as good, and says how many it left out.
+    let rank_limit = if show { usize::MAX } else { limit.max(2) };
     let mut total;
     // whether the anchor's reach split the index's candidates, for the merge
     let mut reach;
@@ -803,7 +804,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // Staleness: revalidate the files behind the top hits; re-rank once if changed.
     let mut gone = Vec::new();
     if !hits.is_empty()
-        && revalidate_top(store, &hits, &mut gone)
+        && revalidate_top(store, &hits[..hits.len().min(limit.max(2))], &mut gone)
         && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
     {
         total = m.total;
@@ -865,11 +866,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     apply_gates(query, &mut hits);
     apply_post_filters(args, cwd.as_deref(), root, &mut hits);
     // A filtered search reports what survived the filter — that's the set the
-    // caller asked about — counted before any cut. The runner-up stays for
-    // confidence; `--limit` applies once that's assigned.
+    // caller asked about — counted before any cut.
     if !args.paths.is_empty() || !args.kinds.is_empty() || !args.langs.is_empty() {
         total = hits.len();
-        hits.truncate(want.max(2));
     }
 
     if hits.is_empty() {
@@ -1033,13 +1032,27 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     attach_confidence(&mut hits);
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
-    let ranked = hits.first().map_or(0.0, |h| h.confidence);
+    let picks = if counted_early && show {
+        crate::search::to_show(&hits, want)
+    } else {
+        Vec::new()
+    };
+    let left_out = if picks.is_empty() {
+        Vec::new()
+    } else {
+        crate::search::left_out(&hits, &picks)
+    };
     for hit in &mut hits {
         if let Some(w) = &hit.warming {
             hit.confidence = read_share_confidence(hit.confidence, w);
         }
     }
-    hits.truncate(want);
+    if picks.is_empty() {
+        hits.truncate(want);
+    } else {
+        let mut at = 0..;
+        hits.retain(|_| at.next().is_some_and(|i| picks.contains(&i)));
+    }
     let total = total.max(hits.len());
     for hit in &mut hits {
         hit.total = total;
@@ -1064,18 +1077,16 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     }
     drop(_signatures_span);
 
-    // --show: print the top hit's full source when confident; otherwise fall
-    // through to the normal ranked list (rq won't dump a body it isn't sure of).
-    if counted_early
-        && show
-        && let Some(shown) = show_top_definition(args, &mut hits, ranked)
-    {
+    // --show: print what `to_show` picked; with nothing picked, fall through
+    // to the ranked list.
+    if !picks.is_empty() {
+        let printed = show_definitions(args, &mut hits, &left_out);
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
         {
             eprintln!("{note}");
         }
-        return shown.map_or_else(Outcome::from, |()| Outcome::Hit);
+        return printed.map_or_else(Outcome::from, |()| Outcome::Hit);
     }
 
     // --open/--web: pick the best match (prompting on a TTY with several) and
@@ -1936,6 +1947,7 @@ mod tests {
             }],
             signature: None,
             body: None,
+            not_shown: 0,
             declarations: 1,
             also_in: Vec::new(),
             total: 0,

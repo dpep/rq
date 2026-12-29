@@ -202,6 +202,13 @@ pub(crate) trait LanguagePlugin {
         PrivateScope::Directory
     }
 
+    /// Whether a definition's recorded parent is its whole namespace, so one
+    /// without a parent really is top-level. Off by default: where modules are
+    /// files or packages, a definition in one looks top-level too.
+    fn records_namespaces(&self) -> bool {
+        false
+    }
+
     /// Extract definitions from `source`. `file` is the repo-relative path,
     /// recorded on each emitted [`Symbol`].
     fn extract(&self, file: &str, source: &str) -> Vec<Symbol>;
@@ -243,6 +250,14 @@ static REGISTRY: [&(dyn LanguagePlugin + Sync); 6] = [
 /// it can't drift from the registry.
 pub(crate) fn languages() -> Vec<&'static str> {
     registry().iter().map(|p| p.language()).collect()
+}
+
+/// Does the language tagged `language` record whole namespaces
+/// ([`LanguagePlugin::records_namespaces`])?
+pub(crate) fn records_namespaces(language: &str) -> bool {
+    REGISTRY
+        .iter()
+        .any(|p| p.language() == language && p.records_namespaces())
 }
 
 /// The registered language plugins.

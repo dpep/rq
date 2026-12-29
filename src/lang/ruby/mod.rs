@@ -32,6 +32,10 @@ impl LanguagePlugin for Ruby {
         Some("initialize")
     }
 
+    fn records_namespaces(&self) -> bool {
+        true
+    }
+
     fn extract(&self, file: &str, source: &str) -> Vec<Symbol> {
         prism::extract(file, source)
     }

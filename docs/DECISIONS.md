@@ -5224,3 +5224,58 @@ it shows no harm and cannot show the gain.
 
 *Reverses if:* callers are seen typing the tail of an owner to mean the nested one while a
 whole one exists.
+
+## D77 — `--show` prints a few good matches, not only one clear one
+
+**Adopted**, 2026-12-29. `--show` printed a body only at confidence 0.85, so two good
+matches meant a list and a second call. On names defined more than once it listed 87% of
+the time.
+
+*The rule* (`to_show`). Confidence 0.85 still prints the top match alone. Short of
+that, take every match the top one doesn't clearly beat. If all are exact, they print
+together when they fit in 100 lines and `--limit`. "Clearly beat" is the same 0.85, read
+pairwise, or the query naming the top one in full and the other only by its tail (D43,
+D76). Anything else is the list, so one of several is never printed as if it were alone.
+
+*Measured* on names drawn from mastodon, discourse, rails, django and rq, the rule set
+on half and reported on the other half:
+
+| held-out names | | one | several | list |
+|---|---|---|---|---|
+| any name (1,000) | before | 808 | | 192 |
+| | after | 810 | 156 | 34 |
+| defined more than once (906) | before | 116 | | 790 |
+| | after | 130 | 648 | 128 |
+| `Owner#name` (1,000) | before | 972 | | 28 |
+| | after | 972 | 28 | 0 |
+
+No name that printed alone before stopped doing so. For the ambiguous names that now
+print, output goes from a median 421 characters to 629, and at p99 from 1,556 to 3,880.
+`--show` takes the same time (median 9.6 → 9.4 ms over 12 queries).
+
+*Newly printed winners, read by hand.* 48 from names and repos the rule was not set
+on, all Ruby: 3 wrong, all a sample app's or a benchmark's top-level class over the
+library's nested one. Each says on stderr how many it left out.
+
+*The cap is lines, not a count.* Of 997 names that list today in the design half, a cap
+of 3 definitions leaves 341 listed, 5 leaves 206 and `--limit`'s 10 leaves 152, all at 100
+lines. The mean printed grows from 21 lines to 24. A count adds a constant and saves
+almost nothing.
+
+*"Named in full" is a language's to say.* A plugin says whether its parents are whole
+namespaces (`records_namespaces`); only Ruby's are. Without it, every one of the ten
+non-Ruby winners read was wrong or a coin flip: tokio's `SendError` took mpsc's over
+broadcast's because one `mod error` is a file and the other inline, and a JavaScript
+`Parser` beat a Ruby one for having no namespace to record.
+
+*Rejected:*
+- **Migrations as secondary code, as tests are.** What prompted this was stub classes in
+  mastodon's migrations. Owners named in full already settle them; of 2,906 queries the
+  penalty changed whether six printed one, several or a list. It would put a framework's
+  directory in the ranker for that.
+- **An exact match that is weak, over close prefixes.** Django's `year` printed a one-line
+  field. The list stays.
+- **`--open` and `--web`** still act on the top match, prompting at a terminal.
+
+*Reverses if:* agents are seen reading past the bodies to search again (then the budget is
+too big), or a wrong winner is taken for the answer despite the note.

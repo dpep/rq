@@ -55,7 +55,7 @@ rq <query> -x/--lang LANG   # restrict to language: ruby|rust|go|python|typescri
 rq <query> -l/--limit N     # cap the number of results (default 10; 0 = every match)
 rq <query> -a/--all-repos   # search every indexed checkout (default: just the one you're in)
 rq <query> --anchor F:LINE  # rank as if asked from that line (F:LINE[:COL])
-rq <query> --show           # print the definition's source (confident match only)
+rq <query> --show           # print the definition's source
 rq --show a,b [DIR...]      # each name's source, in turn
 rq <query> -o/--open        # open the best match in your editor
 rq <query> -w/--web         # open the best match on GitHub, pinned to a pushed sha
@@ -158,7 +158,8 @@ that doesn't apply is **omitted**, never `null`.
 | `confidence` | search | 0–1: match quality × how far it leads the runner-up. Near 1 means take it; about 0.5 means it's level with the next result, a coin flip. Below about 0.3 it's a guess, often a weak fuzzy match, and still exits 0: verify it. |
 | `features` | search | The scoring signals that fired, strongest first. |
 | `signature` | when the line is non-empty | The definition's first source line, trimmed. |
-| `body` | `--show`, confident match | The full `line..=end_line` source. |
+| `body` | `--show`, on each definition printed | The full `line..=end_line` source. |
+| `not_shown` | `--show`, when not zero | How many other definitions of the name were left out for a clearly better match. |
 | `declarations` | when more than one | How many places declare this name (a reopened module, `impl` blocks across files), folded into one result. |
 | `also_in` | with `declarations` | `file:line` of the other declarations. |
 | `total` | search | Matches the window was drawn from, before `--limit`. |
@@ -263,14 +264,25 @@ exits `1`.
 
 ### Reading the source
 
-`--show` locates and reads in one call. When the top match's confidence is at
-least 0.85 it prints the full `line..=end_line` span (`body` in JSON); otherwise
-it prints the ranked list, so it never dumps a definition it isn't sure about.
+`--show` locates and reads in one call, printing the full `line..=end_line` span
+(`body` in JSON):
+
+- **One clear match** prints alone: confidence of at least 0.85, or a Ruby
+  definition you named in full (`Account`, `Account#open?`) where the others are
+  nested (`Admin::Account`).
+- **Several exact matches about as good** all print, best first, when together they
+  run to 100 lines or fewer and there are no more than `--limit`.
+- **Otherwise** you get the ranked list.
+
+Definitions of the same name left out for a better match are counted on stderr, with
+why, and as `not_shown` in JSON. With `--json`, one match is an object and several are
+an array; `--ndjson` prints one per line. `--open` and `--web` act on the top match.
 Separate names with commas to read several. Each is answered in the order
 asked: its source, its ranked list, or a miss that names it.
 
 ```sh
-rq ActiveSupport::HashWithIndifferentAccess --show   # confident: prints the class
+rq ActiveSupport::HashWithIndifferentAccess --show   # clear: prints the class
+rq stringify_keys --show                             # a few: prints each
 rq perform --show                                    # a hundred-odd candidates: prints the list
 rq --show save,destroy app/models/widget.rb          # both bodies, one call
 ```

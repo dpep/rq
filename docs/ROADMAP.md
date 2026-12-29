@@ -216,7 +216,7 @@ model, not leaking a language into `index`/`search`/scoring.
 - `-o/--open` — open the best match in your editor; prompts
   to choose on a TTY with several. Launcher: `RQ_OPEN` → `code` → `$VISUAL`/`$EDITOR`
 - `-w/--web` — open the best match on its git host (`$BROWSER` → `open`/`xdg-open`)
-- `--show` — print the definition's source when the top match is confident
+- `--show` — print the definition's source, or each when a few match as well
 - `--usage` — searches per day, by caller and flags
 - `-e/--explain` — per-result score breakdown
 - match highlighting — text results color the matched chars (TTY-only; honors

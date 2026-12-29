@@ -594,6 +594,112 @@ fn show_prints_the_body_when_confident_and_lists_when_not() {
 }
 
 #[test]
+fn show_prints_every_good_match_when_they_are_few() {
+    let (dir, db) = scratch("show-few");
+    for (file, class) in [("cart", "Cart"), ("order", "Order")] {
+        let src = format!("class {class}\n  def settle\n    :{file}\n  end\nend\n");
+        fs::write(dir.join(format!("{file}.rb")), src).unwrap();
+    }
+    fs::create_dir_all(dir.join("spec")).unwrap();
+    fs::write(
+        dir.join("spec/fake.rb"),
+        "class FakeCart\n  def settle\n    :fake\n  end\nend\n",
+    )
+    .unwrap();
+    git_init_commit(&dir);
+
+    let (code, out, err) = rq_full(&db, &dir, &["--show", "settle"], &[], None);
+    assert_eq!(code, 0, "{out}{err}");
+    for part in [
+        "cart.rb:2",
+        "Cart",
+        ":cart",
+        "order.rb:2",
+        "Order",
+        ":order",
+    ] {
+        assert!(out.contains(part), "missing {part}: {out}");
+    }
+    // the one held back is said to be, and where
+    assert!(!out.contains(":fake"), "{out}");
+    assert!(err.contains("1 more") && err.contains("tests"), "{err}");
+
+    // the shape the list has, each row with its body
+    let (_, out) = rq(&db, &dir, &["--show", "settle", "--json"]);
+    let rows = json(&out);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{out}");
+    for row in rows.as_array().unwrap() {
+        assert!(row["body"].as_str().unwrap().contains("def settle"));
+        assert_eq!(row["not_shown"], 1, "{out}");
+    }
+    let (_, out) = rq(&db, &dir, &["--show", "settle,FakeCart", "-J"]);
+    let rows: Vec<_> = out.lines().map(json).collect();
+    let asked: Vec<_> = rows.iter().map(|r| r["query"].as_str().unwrap()).collect();
+    assert_eq!(asked, ["settle", "settle", "FakeCart"], "{out}");
+
+    // more good matches than asked for: never the first alone
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "settle", "-l", "1"], &[], None);
+    assert!(!out.contains(":cart") && !out.contains(":order"), "{out}");
+    assert!(err.contains("no single confident match"), "{err}");
+
+    // in the tests asked about, theirs is the match
+    let (_, out) = rq(&db, &dir, &["--show", "settle", "spec"]);
+    assert!(out.contains(":fake"), "{out}");
+}
+
+#[test]
+fn show_lists_good_matches_too_long_to_print() {
+    let (dir, db) = scratch("show-long");
+    for class in ["Cart", "Order"] {
+        let body = "    step\n".repeat(60);
+        let src = format!("class {class}\n  def settle\n{body}  end\nend\n");
+        fs::write(dir.join(format!("{class}.rb")), src).unwrap();
+    }
+    git_init_commit(&dir);
+
+    let (code, out) = rq(&db, &dir, &["--show", "settle", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let rows = json(&out);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{out}");
+    assert!(!out.contains("\"body\""), "{out}");
+    // one clear match prints however long it is
+    let (_, out) = rq(&db, &dir, &["--show", "Cart#settle", "--json"]);
+    assert!(json(&out)["body"].as_str().unwrap().lines().count() > 60);
+}
+
+#[test]
+fn show_prints_the_definition_named_in_full_over_nested_namesakes() {
+    let (dir, db) = scratch("show-full-name");
+    let account = |mark: &str| format!("class Account\n  def open?\n    :{mark}\n  end\nend\n");
+    fs::write(dir.join("account.rb"), account("real")).unwrap();
+    for outer in ["Admin", "Backfill"] {
+        let src = format!("module {outer}\n{}end\n", account("nested"));
+        fs::write(dir.join(format!("{outer}.rb")), src).unwrap();
+    }
+    fs::write(dir.join("mpsc.rs"), "pub struct SendError(u8);\n").unwrap();
+    fs::write(
+        dir.join("watch.rs"),
+        "pub mod error {\n    pub struct SendError(u16);\n}\n",
+    )
+    .unwrap();
+    git_init_commit(&dir);
+
+    for query in ["Account", "Account#open?"] {
+        let (code, out, err) = rq_full(&db, &dir, &["--show", query], &[], None);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains(":real") && !out.contains(":nested"), "{out}");
+        assert!(err.contains("2 more") && err.contains("nested"), "{err}");
+    }
+    // a scope typed picks its own
+    let (_, out) = rq(&db, &dir, &["--show", "Admin::Account"]);
+    assert!(out.contains(":nested"), "{out}");
+
+    // Rust's file modules aren't recorded, so neither of these is the whole name
+    let (_, out) = rq(&db, &dir, &["--show", "SendError"]);
+    assert!(out.contains("(u8)") && out.contains("(u16)"), "{out}");
+}
+
+#[test]
 fn show_answers_each_of_several_names() {
     let (dir, db) = scratch("show-several");
     fs::write(
