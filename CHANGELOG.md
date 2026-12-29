@@ -14,12 +14,15 @@ and aren't listed; see `git log` for those.
 - **`--show` prints every good match when there are a few.** `rq --show settle` with
   one in `Cart` and one in `Order` prints both, each under its path and owner, where
   it used to print the list. They must be exact matches, together 100 lines or fewer
-  and within `--limit`; past that you still get the list. With `--json` several come
+  and at most 10; past that you still get the list. With `--json` several come
   as an array of rows with `body`: a script that took any array for "nothing clear
   enough" should check for `body`.
-- **`--show` says what it left out.** Other definitions of the name are counted on
-  stderr with why (in tests, nested in another scope, ranked lower), and in JSON as
-  `not_shown`.
+- **`--show -l N` prints the first N exact matches**, in rank order, whatever their
+  length and however close they are: `rq --show method perform -l 2`. `-l 0` prints
+  them all, and `rq --show a,b -l N` takes N for each name. `--show -l 1` used to
+  print the list when no match was clear: drop the `-l` to keep that check.
+- **`--show` says what it left out.** Other exact matches are counted on stderr with
+  why (in tests, nested in another scope, ranked lower), and in JSON as `not_shown`.
 
 ### Changed
 

@@ -5233,7 +5233,7 @@ the time.
 
 *The rule* (`to_show`). Confidence 0.85 still prints the top match alone. Short of
 that, take every match the top one doesn't clearly beat. If all are exact, they print
-together when they fit in 100 lines and `--limit`. "Clearly beat" is the same 0.85, read
+together when there are at most 10 and they fit in 100 lines. "Clearly beat" is the same 0.85, read
 pairwise, or the query naming the top one in full and the other only by its tail (D43,
 D76). Anything else is the list, so one of several is never printed as if it were alone.
 
@@ -5253,9 +5253,11 @@ No name that printed alone before stopped doing so. For the ambiguous names that
 print, output goes from a median 421 characters to 629, and at p99 from 1,556 to 3,880.
 `--show` takes the same time (median 9.6 → 9.4 ms over 12 queries).
 
-*Newly printed winners, read by hand.* 48 from names and repos the rule was not set
-on, all Ruby: 3 wrong, all a sample app's or a benchmark's top-level class over the
-library's nested one. Each says on stderr how many it left out.
+*Newly printed winners, read by hand.* All 203 from a sample of names defined more than
+once in 12 Rails apps the rule was not set on: 6 wrong (3%), five of them a migration's
+top-level class over the product's nested one (`CreateTicket`), one a cucumber helper
+module. 9 more are arguable, mostly a generator's template app. An earlier 48 had 3
+wrong, from sample and benchmark code (D78). Each says on stderr how many it left out.
 
 *The cap is lines, not a count.* Of 997 names that list today in the design half, a cap
 of 3 definitions leaves 341 listed, 5 leaves 206 and `--limit`'s 10 leaves 152, all at 100
@@ -5267,6 +5269,13 @@ namespaces (`records_namespaces`); only Ruby's are. Without it, every one of the
 non-Ruby winners read was wrong or a coin flip: tokio's `SendError` took mpsc's over
 broadcast's because one `mod error` is a file and the other inline, and a JavaScript
 `Parser` beat a Ruby one for having no namespace to record.
+
+*A limit the caller types* (`first_exact`) asks for a number, so neither test applies:
+`-l 2` prints the first two exact matches, `-l 0` all, however long. "Exact" is the name
+as typed: `Account` skips `account` methods, `account` takes both. With no exact match the
+rule above decides. 0.45.0 fixed `rq initialize --show -l 1` printing one body of 1,138
+with nothing said; it prints one again, now with the other 1,137 disclosed on stderr and
+as `not_shown`.
 
 *Rejected:*
 - **Migrations as secondary code, as tests are.** What prompted this was stub classes in

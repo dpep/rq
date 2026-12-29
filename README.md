@@ -52,7 +52,7 @@ rq KIND <query>             # a leading kind keyword is shorthand for -k (rq cla
 rq Scope::name              # scope-aware: only the name defined inside Scope (or Scope#method)
 rq <query> -x/--lang LANG   # restrict to language: ruby|rust|go|python|typescript|javascript
                             #   (prefix-matched; r=ruby+rust; aliases rb/rs/ts/js)
-rq <query> -l/--limit N     # cap the number of results (default 10; 0 = every match)
+rq <query> -l/--limit N     # cap the number of results (default 10; 0 = every match); with --show, print N
 rq <query> -a/--all-repos   # search every indexed checkout (default: just the one you're in)
 rq <query> --anchor F:LINE  # rank as if asked from that line (F:LINE[:COL])
 rq <query> --show           # print the definition's source
@@ -159,7 +159,7 @@ that doesn't apply is **omitted**, never `null`.
 | `features` | search | The scoring signals that fired, strongest first. |
 | `signature` | when the line is non-empty | The definition's first source line, trimmed. |
 | `body` | `--show`, on each definition printed | The full `line..=end_line` source. |
-| `not_shown` | `--show`, when not zero | How many other definitions of the name were left out for a clearly better match. |
+| `not_shown` | `--show`, when not zero | How many other exact matches were left out, for a clearly better one or past `--limit`. |
 | `declarations` | when more than one | How many places declare this name (a reopened module, `impl` blocks across files), folded into one result. |
 | `also_in` | with `declarations` | `file:line` of the other declarations. |
 | `total` | search | Matches the window was drawn from, before `--limit`. |
@@ -271,11 +271,15 @@ exits `1`.
   definition you named in full (`Account`, `Account#open?`) where the others are
   nested (`Admin::Account`).
 - **Several exact matches about as good** all print, best first, when together they
-  run to 100 lines or fewer and there are no more than `--limit`.
-- **Otherwise** you get the ranked list.
+  run to 100 lines or fewer and there are no more than 10.
+- **Otherwise** you get the ranked list, whose rows have no `body`.
 
-Definitions of the same name left out for a better match are counted on stderr, with
-why, and as `not_shown` in JSON. With `--json`, one match is an object and several are
+`-l N` asks for a number instead: the first N exact matches print in rank order,
+however long and however close, and `-l 0` prints them all. Two methods named alike,
+or the runners-up to a clear winner, are one flag away.
+
+Other exact matches are counted on stderr, with why each was left out, and as
+`not_shown` in JSON. With `--json`, one match is an object and several are
 an array; `--ndjson` prints one per line. `--open` and `--web` act on the top match.
 Separate names with commas to read several. Each is answered in the order
 asked: its source, its ranked list, or a miss that names it.
@@ -285,6 +289,7 @@ rq ActiveSupport::HashWithIndifferentAccess --show   # clear: prints the class
 rq stringify_keys --show                             # a few: prints each
 rq perform --show                                    # a hundred-odd candidates: prints the list
 rq --show save,destroy app/models/widget.rb          # both bodies, one call
+rq --show method perform -l 2                        # the top two, whatever their length
 ```
 
 ### Other commands

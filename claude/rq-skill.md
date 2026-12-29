@@ -31,9 +31,13 @@ the search and the read, so prefer it over a search followed by a separate file
 read. Each definition it prints carries its full source as `body`. A clear match
 comes alone, as one object. Several exact matches about as good all come, as an
 array, when they total 100 lines or fewer: pick by `file` and `parent`. Otherwise
-you get the ranked list, an array with no `body`. `not_shown` counts namesakes left
-out for a better match (in tests, or nested in another scope); drop `--show` to
-list them, or name the owner (`Admin::Account`) to read one.
+you get the ranked list, an array with no `body`. `not_shown` counts the other
+exact matches it left out; drop `--show` to list them, or name the owner
+(`Admin::Account`) to read one.
+
+`-l N` prints the first N exact matches instead, however long or close: `-l 2` for
+two candidates or a runner-up. Don't add `-l 1` out of habit: it prints one of
+several with only `not_shown` to say so.
 
 ```sh
 rq WidgetProcessor --show --json
@@ -48,6 +52,7 @@ matched, so check each row.
 
 ```sh
 rq --show perform,retry_later app/services/widget_processor.rb --ndjson
+rq --show perform -l 2 --ndjson | jq -r 'select(.body) | "\(.file):\(.line), \(.not_shown // 0) more\n\(.body)"'
 ```
 
 When you're reading a file and look up a name used in it, pass where you are

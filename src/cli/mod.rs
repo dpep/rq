@@ -157,9 +157,16 @@ struct Cli {
     #[arg(help_heading = "Narrow the search", short = 'a', long = "all-repos")]
     all_repos: bool,
 
-    /// Show at most N results; `0` shows them all.
-    #[arg(help_heading = "Narrow the search", short = 'l', long, value_name = "N", default_value_t = DEFAULT_LIMIT)]
-    limit: usize,
+    /// Show at most N results (default 10); `0` shows them all.
+    ///
+    /// With `--show`, print the source of the first N exact matches.
+    #[arg(
+        help_heading = "Narrow the search",
+        short = 'l',
+        long,
+        value_name = "N"
+    )]
+    limit: Option<usize>,
 
     // Output
     /// Show the score behind each result.
@@ -176,8 +183,9 @@ struct Cli {
 
     /// Print the definition's source, or each one's when a few match as well.
     ///
-    /// Good matches that together run past 100 lines, or past `--limit`, are
-    /// listed instead. Pipe it to a pager: `rq --show foo | less`.
+    /// Good matches that together run past 100 lines, or number more than 10,
+    /// are listed instead. `--limit N` prints the first N exact matches whatever
+    /// their length. Pipe it to a pager: `rq --show foo | less`.
     /// JSON adds a `body` field. Several names, comma-separated, are each
     /// answered in turn: `rq --show foo,bar src/x.rs`.
     #[arg(help_heading = "Output", long, conflicts_with_all = ["open", "web", "mode"])]
@@ -430,6 +438,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 kinds: &kinds,
                 langs: &langs,
                 want: requested_limit(cli.limit),
+                limited: cli.limit.is_some(),
                 no_wait: cli.no_wait,
                 wait: cli.wait,
                 open: cli.open,

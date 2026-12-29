@@ -637,14 +637,93 @@ fn show_prints_every_good_match_when_they_are_few() {
     let asked: Vec<_> = rows.iter().map(|r| r["query"].as_str().unwrap()).collect();
     assert_eq!(asked, ["settle", "settle", "FakeCart"], "{out}");
 
-    // more good matches than asked for: never the first alone
-    let (_, out, err) = rq_full(&db, &dir, &["--show", "settle", "-l", "1"], &[], None);
-    assert!(!out.contains(":cart") && !out.contains(":order"), "{out}");
-    assert!(err.contains("no single confident match"), "{err}");
-
     // in the tests asked about, theirs is the match
     let (_, out) = rq(&db, &dir, &["--show", "settle", "spec"]);
     assert!(out.contains(":fake"), "{out}");
+}
+
+#[test]
+fn show_with_a_limit_prints_that_many_exact_matches() {
+    let (dir, db) = scratch("show-limit");
+    let long = "    step\n".repeat(120);
+    let class = |name: &str, body: &str| {
+        format!("class {name}\n  def settle\n    :{name}\n{body}  end\nend\n")
+    };
+    fs::create_dir_all(dir.join("spec")).unwrap();
+    for (file, src) in [
+        ("ledger.rb", class("Ledger", &long)),
+        ("order.rb", class("Order", "")),
+        ("spec/fake.rb", class("FakeOrder", "")),
+        (
+            "admin.rb",
+            "module Admin\n  class Order\n    def order; end\n  end\nend\n".into(),
+        ),
+        ("near.rb", "class Near\n  def settlement; end\nend\n".into()),
+    ] {
+        fs::write(dir.join(file), src).unwrap();
+    }
+    git_init_commit(&dir);
+    let bodies = |args: &[&str]| -> Vec<serde_json::Value> {
+        let (code, out) = rq(&db, &dir, &[&["--show", "-J"], args].concat());
+        assert_eq!(code, 0, "{args:?} {out}");
+        out.lines().map(json).collect()
+    };
+    let read = |rows: &[serde_json::Value]| -> Vec<(String, u64)> {
+        rows.iter()
+            .map(|r| {
+                assert!(r["body"].is_string(), "no body: {r}");
+                let left = r.get("not_shown").map_or(0, |n| n.as_u64().unwrap());
+                (r["file"].as_str().unwrap().to_string(), left)
+            })
+            .collect()
+    };
+    let at = |file: &str, left: u64| (file.to_string(), left);
+
+    // too long together for `--show` alone, and the first is printed anyway
+    assert!(bodies(&["settle"])[0].get("body").is_none());
+    let one = read(&bodies(&["settle", "-l", "1"]));
+    assert_eq!(one.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [2]);
+    let two = read(&bodies(&["settle", "-l", "2"]));
+    assert_eq!(two.len(), 2);
+    assert!(two.iter().all(|(f, n)| *n == 1 && f != "spec/fake.rb"));
+    // `0`, or more than there are: every exact match, and no `settlement`
+    let all = read(&bodies(&["settle", "-l", "0"]));
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2], at("spec/fake.rb", 0));
+    assert_eq!(read(&bodies(&["settle", "-l", "9"])), all);
+
+    // a clear winner's runners-up, of the name as typed
+    assert_eq!(read(&bodies(&["Order"])), [at("order.rb", 1)]);
+    let both = [at("order.rb", 0), at("admin.rb", 0)];
+    assert_eq!(read(&bodies(&["Order", "-l", "3"])), both);
+    // lower case is either
+    assert_eq!(read(&bodies(&["order", "-l", "1"])), [at("order.rb", 2)]);
+
+    // each name gets its own N, and filters still apply
+    let rows = bodies(&["settle,Order", "-l", "1"]);
+    assert_eq!(read(&rows)[1], at("order.rb", 1));
+    assert_eq!((rows.len(), &rows[1]["query"]), (2, &json("\"Order\"")));
+    assert_eq!(
+        read(&bodies(&["class", "order", "-l", "2"])),
+        [at("order.rb", 0), at("admin.rb", 0)]
+    );
+    assert_eq!(
+        read(&bodies(&["settle", "spec", "-l", "2"])),
+        [at("spec/fake.rb", 0)]
+    );
+
+    // `--json` agrees, one an object and two an array
+    let (_, out) = rq(&db, &dir, &["--show", "settle", "-l", "1", "--json"]);
+    assert_eq!(json(&out)["not_shown"], 2);
+    let (_, out) = rq(&db, &dir, &["--show", "settle", "-l", "2", "--json"]);
+    assert_eq!(json(&out).as_array().unwrap().len(), 2);
+
+    let (_, _, err) = rq_full(&db, &dir, &["--show", "settle", "-l", "2"], &[], None);
+    assert!(err.contains("1 more") && err.contains("in tests"), "{err}");
+    // no exact match: the limit asks for nothing new
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "stl", "-l", "2"], &[], None);
+    assert!(!out.contains("def settle\n    :"), "{out}");
+    assert!(err.contains("no single confident match"), "{err}");
 }
 
 #[test]

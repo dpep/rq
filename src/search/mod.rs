@@ -726,6 +726,28 @@ const SHOW_CONFIDENCE: f64 = 0.85;
 /// One clear match prints whatever its length.
 const SHOW_LINES: i64 = 100;
 
+/// The first `most` exact matches, for a `--show` given a `--limit`: the caller
+/// said how many, so neither how clear nor how long they are matters.
+pub(crate) fn first_exact(hits: &[Hit], most: usize) -> Vec<usize> {
+    let Some(first) = hits.iter().find(|h| exact(h)) else {
+        return Vec::new();
+    };
+    namesakes(hits, first).take(most).collect()
+}
+
+fn exact(h: &Hit) -> bool {
+    score::match_quality(&h.features) >= 1.0
+}
+
+/// The matches that answer the query as `top` does: those of its name, and
+/// those that differ in case or separators when the query fits both alike.
+/// `Account` means the type, `account` the type or the method.
+fn namesakes<'a>(hits: &'a [Hit], top: &'a Hit) -> impl Iterator<Item = usize> + 'a {
+    let loose = exact(top) && !top.features.iter().any(|f| f.name == "case");
+    let same = move |h: &Hit| h.name == top.name || loose && exact(h);
+    (0..hits.len()).filter(move |&i| same(&hits[i]))
+}
+
 /// Which of `hits`, ranked, `--show` prints in full: the top one when it is
 /// clear, else it and every match it doesn't clearly beat, when all are exact,
 /// at most `most`, and short. Empty when neither holds, so one of several good
@@ -740,10 +762,9 @@ pub(crate) fn to_show(hits: &[Hit], most: usize) -> Vec<usize> {
     let good: Vec<usize> = (0..hits.len())
         .filter(|&i| i == 0 || !clearly_beats(top, &hits[i]))
         .collect();
-    let exact = |&i: &usize| score::match_quality(&hits[i].features) >= 1.0;
     let lines = |&i: &usize| hits[i].end_line.map_or(1, |end| end - hits[i].line + 1);
     let short = good.iter().map(lines).sum::<i64>() <= SHOW_LINES;
-    if good.iter().all(exact) && (good.len() == 1 || good.len() <= most && short) {
+    if good.iter().all(|&i| exact(&hits[i])) && (good.len() == 1 || good.len() <= most && short) {
         good
     } else {
         Vec::new()
@@ -767,20 +788,17 @@ fn outnamed(top: &Hit, other: &Hit) -> bool {
         && is_type(top) == is_type(other)
 }
 
-/// The definitions of the top match's name that `shown` leaves out, counted by
-/// what held them back.
+/// The matches as exact as the first `shown` that it leaves out, counted by
+/// what held them back. `shown` is in rank order.
 pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static str)> {
-    let top = &hits[0];
+    let top = &hits[shown[0]];
     let mut counts = [
         (0, "in tests, examples or generated code"),
         (0, "nested in another scope"),
         (0, "ranked lower"),
     ];
-    for (i, h) in hits.iter().enumerate() {
-        if h.name != top.name || shown.contains(&i) {
-            continue;
-        }
-        let why = match h {
+    for i in namesakes(hits, top).filter(|i| shown.binary_search(i).is_err()) {
+        let why = match &hits[i] {
             h if secondary(h) => 0,
             h if outnamed(top, h) => 1,
             _ => 2,

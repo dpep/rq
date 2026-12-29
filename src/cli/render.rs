@@ -143,8 +143,8 @@ pub(super) fn show_definitions(
         let total: usize = left_out.iter().map(|(n, _)| n).sum();
         let why: Vec<String> = left_out.iter().map(|(n, w)| format!("{n} {w}")).collect();
         eprintln!(
-            "rq: {total} more named {} not shown ({}); drop --show to list them",
-            hits[0].name,
+            "rq: {total} more for {:?} not shown ({}); -l N prints the first N, or drop --show to list them",
+            args.query,
             why.join(", ")
         );
     }

@@ -137,6 +137,49 @@
 .total: int
 .visibility: string
 
+## search: --show with a limit
+.: object
+.body: string
+.confidence: float
+.end_line: int
+.features: array
+.features[]: string
+.file: string
+.kind: string
+.language: string
+.line: int
+.name: string
+.not_shown: int
+.parent: string
+.repo: string
+.root: string
+.signature: string
+.source: string
+.total: int
+.visibility: string
+
+## search: --show of several with a limit
+.: object
+.body: string
+.confidence: float
+.end_line: int
+.features: array
+.features[]: string
+.file: string
+.kind: string
+.language: string
+.line: int
+.name: string
+.not_shown: int
+.parent: string
+.query: string
+.repo: string
+.root: string
+.signature: string
+.source: string
+.total: int
+.visibility: string
+
 ## search: miss
 .: object
 .query: string

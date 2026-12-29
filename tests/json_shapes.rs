@@ -114,6 +114,7 @@ fn every_structured_answer_keeps_its_shape() {
         "module Shop\n  class Widget\n    def run\n    end\n  end\nend\n",
     )
     .unwrap();
+    fs::write(dir.join("b.rb"), "class Other\n  def run\n  end\nend\n").unwrap();
     fs::write(dir.join("empty.rb"), "\n").unwrap();
     git(&dir, &["init", "-q"]);
     git(&dir, &["add", "-A"]);
@@ -161,6 +162,18 @@ fn every_structured_answer_keeps_its_shape() {
             "search: --show of several names",
             dir,
             vec!["Widget,NoSuchThing", "--show", "--ndjson"],
+            "",
+        ),
+        (
+            "search: --show with a limit",
+            dir,
+            vec!["run", "--show", "-l", "1", "--json"],
+            "",
+        ),
+        (
+            "search: --show of several with a limit",
+            dir,
+            vec!["run,Widget", "--show", "-l", "1", "--ndjson"],
             "",
         ),
         ("search: miss", dir, vec!["NoSuchThing", "--json"], ""),

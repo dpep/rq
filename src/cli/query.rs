@@ -79,7 +79,7 @@ fn flag_summary(args: &SearchArgs) -> String {
         (!args.paths.is_empty(), "path"),
         (!args.kinds.is_empty(), "kind"),
         (!args.langs.is_empty(), "lang"),
-        (args.want != DEFAULT_LIMIT, "limit"),
+        (args.limited, "limit"),
         (scoped, "scoped"),
         (constructor, "new"),
         (leaf.is_none(), "glob"),
@@ -136,6 +136,9 @@ pub(super) struct SearchArgs<'a> {
     pub(super) langs: &'a [String],
     /// Number of results to show (`--limit`).
     pub(super) want: usize,
+    /// Whether the caller gave that number, which with `--show` asks for exactly
+    /// that many bodies.
+    pub(super) limited: bool,
     /// Answer from the committed index without blocking on a (re)index (`--no-wait`).
     pub(super) no_wait: bool,
     /// Cap on how long to wait for the index to warm (`--wait`); `None` = the
@@ -292,6 +295,7 @@ pub(super) fn cmd_batch(
                         kinds: &kinds,
                         langs,
                         want: requested_limit(cli.limit),
+                        limited: cli.limit.is_some(),
                         no_wait: cli.no_wait,
                         wait: cli.wait,
                         open: false,
@@ -1032,11 +1036,15 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     attach_confidence(&mut hits);
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
-    let picks = if counted_early && show {
-        crate::search::to_show(&hits, want)
-    } else {
-        Vec::new()
-    };
+    let mut picks = Vec::new();
+    if counted_early && show {
+        if args.limited {
+            picks = crate::search::first_exact(&hits, want);
+        }
+        if picks.is_empty() {
+            picks = crate::search::to_show(&hits, want);
+        }
+    }
     let left_out = if picks.is_empty() {
         Vec::new()
     } else {
@@ -1051,7 +1059,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         hits.truncate(want);
     } else {
         let mut at = 0..;
-        hits.retain(|_| at.next().is_some_and(|i| picks.contains(&i)));
+        hits.retain(|_| at.next().is_some_and(|i| picks.binary_search(&i).is_ok()));
     }
     let total = total.max(hits.len());
     for hit in &mut hits {

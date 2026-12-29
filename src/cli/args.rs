@@ -51,8 +51,12 @@ pub(super) const PATH_HEADROOM: usize = 200;
 
 /// `--limit 0` means unlimited: every ranked hit, bounded only by how many
 /// candidates recall returned.
-pub(super) fn requested_limit(limit: usize) -> usize {
-    if limit == 0 { usize::MAX } else { limit }
+pub(super) fn requested_limit(limit: Option<usize>) -> usize {
+    match limit {
+        None => DEFAULT_LIMIT,
+        Some(0) => usize::MAX,
+        Some(n) => n,
+    }
 }
 
 /// A parsed `--anchor FILE:LINE[:COL]`.
