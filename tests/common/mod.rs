@@ -136,7 +136,7 @@ pub(crate) fn rq_bounded(
             let _ = child.kill();
             break true;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     };
     let out = child.wait_with_output().expect("rq exits");
     (!hung).then(|| {
@@ -225,12 +225,16 @@ pub(crate) fn mkfifo(path: &Path) {
 impl Drop for Fifo {
     fn drop(&mut self) {
         use std::os::unix::fs::OpenOptionsExt;
-        // non-blocking: succeeds only while a reader waits, which it releases
+        // non-blocking: succeeds only while a reader waits, which it releases;
+        // a hung run may then open it again
         for _ in 0..25 {
-            let _ = fs::OpenOptions::new()
+            let reader = fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&self.0);
+            if reader.is_err() {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
