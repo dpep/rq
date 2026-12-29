@@ -1107,7 +1107,7 @@ fn case_agreement(query: &str, name: &str) -> Option<f64> {
             agree += usize::from(c.is_uppercase() == chars[i].is_uppercase());
         }
     }
-    (cased > 0).then(|| agree as f64 / cased as f64)
+    (cased > 0).then_some(agree as f64 / cased as f64)
 }
 
 /// Score `query` as a subsequence of `name` (the best alignment's score), or
