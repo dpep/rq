@@ -5127,3 +5127,52 @@ a name.
 rq already frames several answers.
 
 *Reverses if:* callers keep typing names separated by spaces, seen as exit 66 on `--show`.
+
+## D74 — A performance pass: jemalloc, a smaller page cache, a parallel walk
+
+**Adopted**, 2026-12-28. Release builds, a fresh store per index, interleaved with the
+build before, medians of 3–5, `/usr/bin/time -l`, load 10–14.
+
+| | instructions | peak footprint | wall |
+| --- | ---: | ---: | ---: |
+| full index, rails | −7% | 44 → 31 MB | 0.38 → 0.34 s |
+| full index, discourse | −6% | 63 → 40 | 1.01 → 0.94 |
+| full index, django | −7% | 32 → 41 | 0.80 → 0.76 |
+| full index, next.js | −7% | 86 → 69 | 2.55 → 2.16 |
+| unchanged index, discourse | −7% | 13 → 17 | 0.23 → 0.12 |
+| unchanged index, next.js | −28% | 18 → 21 | 0.75 → 0.24 |
+| `usr`, discourse | −9% | 21 → 13 | flat |
+| `--version` | +10% (2M) | 1.3 → 2.0 | flat |
+
+django's peak before ranged 32–38 MB between runs, after 37–41. Every file and symbol row
+is identical on discourse and django, and 450 queries over django's index (names, their
+prefixes and vowel-dropped forms) answered byte for byte alike.
+
+*jemalloc* is the global allocator and tree-sitter's, set to return freed pages at once
+(`dirty_decay_ms:0`), as trekr's DEC-924. D69 declined mimalloc for 40% more peak memory;
+this takes part of the same instructions and lowers most peaks. One arena, not trekr's
+four: the same speed, and django's peak 9 MB lower. Turning thread caches off cost
+2–10% more instructions than the system allocator. SQLite stays on the system allocator:
+moving it saved 1–3 MB of peak for sixty lines of unsafe code. macOS only; Linux is
+unmeasured.
+
+*The page cache* is 4 MB, not 16. Reads go through the mapping (D8), so it holds mostly a
+pass's dirty pages. Indexing next.js into a 100 MB store: peak 77 → 61 MB, instructions
+flat; 2 MB cost 2% more for 1 MB less. Searches did not move.
+
+*An explicit index walks in parallel.* The serial walk was four fifths of an unchanged
+index (`rg --files -j1` on discourse: 0.41 s; `-j8`: 0.10). A walk that panics closes its
+channel as a finished one does, so the reader joins it: the pass would otherwise forget
+every file it never saw.
+
+*The writer.* With Ruby on prism, discourse's single writer is busy for nearly all of the
+walk+parse+write phase, so its cost is the pass's. `INSERT … RETURNING` made SQLite keep a
+statement journal for each file (7% of the writer's samples); the row id comes from the
+connection instead. The name index's rebuild reads names file by file and dedupes in
+memory, half the cost of `DISTINCT` over an index in another order than the rows.
+
+*Measured, left:* a checkpoint every 16 or 64 MB instead of 4 — instructions 0 to +2%, no
+wall gain that showed.
+
+*Reverses if* Linux measures the other way on footprint or instructions, or a platform rq
+ships to can't build jemalloc.

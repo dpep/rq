@@ -35,6 +35,8 @@ serde_json = "1"
 ignore = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tree-sitter = "0.26"
+tikv-jemallocator = "0.6"
+tikv-jemalloc-sys = "0.6"
 ruby-prism = "2.1"
 tree-sitter-rust = "0.24"
 tree-sitter-go = "0.25"

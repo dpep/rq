@@ -9,6 +9,16 @@ and aren't listed; see `git log` for those.
 
 ## Unreleased
 
+### Changed
+
+- **`rq --index` with little to do finishes sooner:** it walks the tree on
+  every core, so an unchanged discourse takes 0.12 s, not 0.23, and next.js
+  0.24 s, not 0.75.
+- **Less memory.** A fuzzy search in discourse peaks at 13 MB, not 21, and its
+  full index at 40, not 63. Some indexes peak higher: a full django by a few MB,
+  an unchanged tree by 3 to 5. Building rq from source now also compiles
+  jemalloc, which needs `make`.
+
 ### Fixed
 
 - **An index whose checkout is dropped part-way no longer fills another
