@@ -274,27 +274,36 @@ const KNOWN_WRONG: &[&str] = &[
 
 #[test]
 fn the_walk_reads_a_large_source_as_a_whole_parse_does() {
-    let mut wrong = Vec::new();
+    let mut cells = Vec::new();
     for file in FILES {
-        let hazards = HAZARDS.iter().chain(&TS_HAZARDS);
-        for &(hazard, before, after) in hazards.filter(|(h, ..)| valid_in(h, file)) {
-            for (statement, text) in STATEMENTS {
-                let positions: String = [Position::Header, Position::Straddle, Position::Late]
-                    .into_iter()
-                    .filter(|&position| {
-                        let source = source(position, (before, after), text);
-                        assert!(source.len() > PARSE_WHOLE);
-                        let (walk, truth) = walk_and_truth(file, &source);
-                        walk != truth
-                    })
-                    .map(|position| format!("{position:?}").remove(0))
-                    .collect();
-                if !positions.is_empty() {
-                    wrong.push(format!("{file}/{statement}/{hazard}/{positions}"));
-                }
+        for &hazard in HAZARDS.iter().chain(&TS_HAZARDS) {
+            if valid_in(hazard.0, file) {
+                cells.extend(STATEMENTS.map(|statement| (file, hazard, statement)));
             }
         }
     }
+    let wrong = |&(file, (hazard, before, after), (statement, text)): &_| {
+        let positions: String = [Position::Header, Position::Straddle, Position::Late]
+            .into_iter()
+            .filter(|&position| {
+                let source = source(position, (before, after), text);
+                assert!(source.len() > PARSE_WHOLE);
+                let (walk, truth) = walk_and_truth(file, &source);
+                walk != truth
+            })
+            .map(|position| format!("{position:?}").remove(0))
+            .collect();
+        (!positions.is_empty()).then(|| format!("{file}/{statement}/{hazard}/{positions}"))
+    };
+    // thousands of parses: spread over the cores, joined in the cells' order
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let parts: Vec<_> = cells
+            .chunks(cells.len().div_ceil(threads))
+            .map(|part| s.spawn(move || part.iter().filter_map(wrong).collect::<Vec<_>>()))
+            .collect();
+        parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+    });
     assert_eq!(wrong, KNOWN_WRONG);
 }
 
