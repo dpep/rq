@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::index::index_path;
 use crate::store::{Coverage, Store};
-use crate::tests::support::Scratch;
+use crate::tests::support::{Scratch, git_cmd};
 
 fn scratch_dir() -> Scratch {
     Scratch::new("it")
@@ -37,15 +37,7 @@ fn indexes_a_directory_of_ruby_end_to_end() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    let out = git_cmd(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?} failed");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }

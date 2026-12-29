@@ -59,13 +59,16 @@ pub(crate) fn git_cmd(cwd: &Path) -> Command {
 }
 
 /// An inherited `GIT_DIR` and friends (a hook, `git rebase -x`) would point
-/// every git call at the outer repo instead of the test's.
+/// every git call at the outer repo instead of the test's, and the user's own
+/// config can sign each commit or ignore a fixture.
 fn scrub_git(cmd: &mut Command) {
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
         }
     }
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
 }
 
 /// The exit code: 1 (a miss), 2 (warming) and 64 (usage) are the contract.

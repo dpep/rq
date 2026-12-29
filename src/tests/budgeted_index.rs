@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::index;
 use crate::search::{self, Context};
 use crate::store::{Coverage, Store};
-use crate::tests::support::Scratch;
+use crate::tests::support::{Scratch, git_cmd};
 
 fn scratch_dir(tag: &str) -> Scratch {
     Scratch::new(&format!("budget-{tag}"))
@@ -181,15 +181,7 @@ fn a_warm_says_when_every_file_holding_the_name_is_read() {
     fs::write(dir.join("a.rb"), "class Widget\nend\n").unwrap();
     fs::write(dir.join("b.rb"), "class Gadget\nend\n").unwrap();
     for args in [&["init", "-q"][..], &["add", "-A"]] {
-        std::process::Command::new("git")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .arg("-C")
-            .arg(&*dir)
-            .args(args)
-            .output()
-            .unwrap();
+        git_cmd(&dir).args(args).output().unwrap();
     }
 
     let mut store = Store::open_in_memory().unwrap();
@@ -242,16 +234,7 @@ fn warm_and_full_index_skip_the_same_hidden_files() {
     fs::write(dir.join("a.rb"), "class Widget\nend\n").unwrap();
     fs::write(dir.join(".tools/b.rb"), "class Gadget\nend\n").unwrap();
     fs::write(dir.join(".config.js"), "function gizmo() {}\n").unwrap();
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .unwrap()
-    };
+    let git = |args: &[&str]| git_cmd(&dir).args(args).output().unwrap();
     git(&["init", "-q"]);
     git(&["add", "-A"]);
 

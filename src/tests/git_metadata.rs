@@ -8,35 +8,21 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use crate::index;
-use crate::tests::support::Scratch;
+use crate::tests::support::{Scratch, git_cmd};
 
 fn scratch(label: &str) -> Scratch {
     Scratch::new(label)
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let _ = Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .args(args)
-        .current_dir(dir)
-        .output();
+    let _ = git_cmd(dir).args(args).output();
 }
 
 fn rev_parse(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git");
+    let out = git_cmd(dir).args(args).output().expect("git");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 

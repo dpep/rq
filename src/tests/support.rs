@@ -8,6 +8,7 @@
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::index;
@@ -53,6 +54,19 @@ impl AsRef<Path> for Scratch {
     fn as_ref(&self) -> &Path {
         &self.0
     }
+}
+
+/// `git` in `cwd`, free of an outer repo's `GIT_DIR` and of the user's config,
+/// which can sign each commit or ignore a fixture.
+pub(crate) fn git_cmd(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(cwd);
+    cmd
 }
 
 /// Write `source` as `name` into a throwaway repo dir of its own and index it,
