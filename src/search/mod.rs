@@ -659,22 +659,39 @@ fn constructor_owner(hits: &mut Vec<Hit>) {
     }
 }
 
-/// Asked for by name alone, a type nothing encloses is the one its name means
-/// when the same name is also nested somewhere: `Account` the model over
-/// `Billing::Providers::Account`, which `depth` leaves tied (DECISIONS D43).
-/// Relative to the results, not a bonus for any top-level type: in Rust or Go
-/// every type is top-level, and a flat bonus ranked `Copy` over `copy`.
-/// Types only, since a function's parent is its owner, not a namespace.
-fn top_level(hits: &mut [Hit]) {
-    let is_type = |h: &Hit| score::is_primary_kind(&h.kind);
+/// The definition a query names in full is the one it means when others only
+/// end in that name. By name alone, that is a type nothing encloses: `Account`
+/// the model over `Billing::Providers::Account`, which `depth` leaves tied
+/// (DECISIONS D43). With an owner, it is the member of the owner typed:
+/// `Account#open?` over `Admin::Account`'s (D76).
+/// Relative to the results, not a bonus for any top-level definition: in Rust
+/// or Go every type is top-level, and a flat bonus ranked `Copy` over `copy`.
+/// By name alone only types take it, since a function's parent is its owner,
+/// not a namespace.
+fn top_level(query: &str, hits: &mut [Hit]) {
+    let scope = score::parse_qualified(query).1.map(score::segments);
+    // whether the query names `h` in full, or only its tail; `None` when it
+    // says neither
+    let in_full = |h: &Hit| match &scope {
+        None => score::is_primary_kind(&h.kind).then_some(h.parent.is_none()),
+        Some(scope) => h
+            .features
+            .iter()
+            .any(|f| f.name == "parent")
+            .then(|| h.parent.as_deref().map(score::segments).as_ref() == Some(scope)),
+    };
     let nested: std::collections::HashSet<String> = hits
         .iter()
-        .filter(|h| is_type(h) && h.parent.is_some())
+        .filter(|h| in_full(h) == Some(false))
         .map(|h| h.name.clone())
         .collect();
+    let bonus = match scope {
+        None => TOP_LEVEL_BONUS,
+        Some(_) => WHOLE_SCOPE_BONUS,
+    };
     for h in hits.iter_mut() {
-        if is_type(h) && h.parent.is_none() && nested.contains(&h.name) {
-            let value = TOP_LEVEL_BONUS * score::match_quality(&h.features);
+        if in_full(h) == Some(true) && nested.contains(&h.name) {
+            let value = bonus * score::match_quality(&h.features);
             h.features.push(score::Feature {
                 name: "top_level",
                 value,
@@ -687,6 +704,11 @@ fn top_level(hits: &mut [Hit]) {
 /// Sized below a kind step (15): past that, Ruby's reopened builtins (`class
 /// String` in a core extension) outrank the real namespaced classes.
 const TOP_LEVEL_BONUS: f64 = 10.0;
+
+/// An owner typed whole is stronger evidence than a bare name, so this
+/// outweighs most of what a longer body adds; still less than a `stub` or
+/// `field` gives up, or than one more scope segment earns.
+const WHOLE_SCOPE_BONUS: f64 = 40.0;
 
 /// Anything above zero is worth showing; below it, only a wrong answer.
 fn found(m: &Matches) -> bool {
@@ -819,9 +841,7 @@ fn search_query(
             Some(to_hit(row?, scored))
         })
         .collect();
-    if qualifier.is_none() {
-        top_level(&mut hits);
-    }
+    top_level(query, &mut hits);
     let n_hits = hits.len();
     let t_score = t.elapsed();
 
@@ -1885,6 +1905,43 @@ mod tests {
         let hits = search(&store, "save", None, None, &ctx, 10).unwrap();
         assert_eq!(hits[0].parent.as_deref(), Some("Shop::Widget"));
         assert!(hits[0].features.iter().any(|f| f.name == "enclosing"));
+    }
+
+    #[test]
+    fn a_typed_owner_beats_one_that_only_ends_in_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let repo = store.test_checkout(&crate::core::RepoIdentity::local("/tmp/x"));
+        // the nested owners' files sort first, and their bodies are longer
+        for (file, parent, end_line) in [
+            ("app/admin/account.rb", "Admin::Account", 30),
+            ("app/billing/account.rb", "Billing::Admin::Account", 30),
+            ("lib/account.rb", "Account", 3),
+        ] {
+            let open = Symbol {
+                parent: Some(parent.into()),
+                end_line,
+                ..sym("open?", Kind::Method)
+            };
+            store
+                .replace_file_symbols(repo, file, "ruby", None, "h", &[open])
+                .unwrap();
+        }
+        let ask = |q: &str| search(&store, q, None, None, &Context::default(), 10).unwrap();
+
+        let hits = ask("Account#open?");
+        assert_eq!(hits[0].file, "lib/account.rb");
+        assert!(hits[0].features.iter().any(|f| f.name == "top_level"));
+        assert_eq!(
+            ask("Admin::Account#open?")[0].file,
+            "app/admin/account.rb",
+            "the whole scope typed, not its innermost name"
+        );
+        // no name here is only the tail of another's: nothing to prefer
+        let one = ask("Billing::Admin::Account#open?");
+        assert!(
+            one.iter()
+                .all(|h| h.features.iter().all(|f| f.name != "top_level"))
+        );
     }
 
     #[test]

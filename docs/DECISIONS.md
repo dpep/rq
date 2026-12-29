@@ -5192,3 +5192,35 @@ vowel, 0.62.2). The `kind` field in the output still tells them apart.
 already in hand.
 
 *Reverses if:* a caller needs only one of the two and can't filter the output.
+
+## D76 — An owner typed in full beats one that only ends in it
+
+**Adopted**, 2026-12-29. `Account#local?` in mastodon tied at 1391 between `Account`'s
+method and three stub classes' inside migrations (`FixAccountsUniqueIndex::Account`), since
+`parent` rewards any owner that ends in the scope typed. Path order put the right one first.
+
+*The rule* is D43's for a named scope. A member whose owner is the whole scope typed earns
+`top_level` when a same-named member's owner only ends in that scope. It is relative to
+the results, so a language that records no module as a parent is unaffected.
+
+*Sizing.* Every owner and name in mastodon, discourse, rails, django and rq that is
+both whole and a tail, outside tests: 138 queries, nearly all Ruby. Which one is #1:
+
+| bonus | whole owner first |
+|---|---|
+| 0 (main) | 97 |
+| 10 | 119 |
+| 20 | 123 |
+| **40** | **134** |
+| 120 | 134 |
+| 200 | 138 |
+
+The four that 40 leaves are discourse's JavaScript model fields, which `field` holds below
+a Ruby method of a nested class. Lifting them would let a field outrank a method.
+
+*Recall* (`make recall BASE=main --anchored`): 0 sources up or down, no lost #1 or top 10,
+anchored unchanged, regress 60 of 63 both sides. The set's qualified queries are Rust, so
+it shows no harm and cannot show the gain.
+
+*Reverses if:* callers are seen typing the tail of an owner to mean the nested one while a
+whole one exists.

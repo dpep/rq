@@ -15,6 +15,9 @@ and aren't listed; see `git log` for those.
   function.** So are `-k m` and `-k f`. `rq fn save` used to miss a `save`
   defined in an `impl` or a class. Output still says which each one is: to keep
   only methods, filter on the `kind` field of `--json`.
+- **An owner typed in full beats one that only ends in it.** `rq 'Account#open?'`
+  ranks `Account`'s own method above `Admin::Account`'s, where the two used to
+  tie and the longer body or the first path won.
 
 ## 0.62.2 — 2026-12-29
 
