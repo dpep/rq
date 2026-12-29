@@ -637,12 +637,15 @@ impl Store {
     ) -> Result<i64> {
         let now = now_unix();
         let id = self.conn.query_row(
-            "INSERT INTO repositories (identity, default_branch, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(identity) DO UPDATE SET
-               default_branch = COALESCE(excluded.default_branch, repositories.default_branch),
-               updated_at = excluded.updated_at
-             RETURNING id",
+            &format!(
+                "INSERT INTO repositories (id, identity, default_branch, created_at, updated_at)
+                 VALUES ({}, ?1, ?2, ?3, ?3)
+                 ON CONFLICT(identity) DO UPDATE SET
+                   default_branch = COALESCE(excluded.default_branch, repositories.default_branch),
+                   updated_at = excluded.updated_at
+                 RETURNING id",
+                unused_id("repositories")
+            ),
             params![identity.to_string(), default_branch, now],
             |r| r.get(0),
         )?;
@@ -663,10 +666,13 @@ impl Store {
             self.forget_checkout(root_path)?;
         }
         let id = self.conn.query_row(
-            "INSERT INTO checkouts (repository_id, root_path, current_branch)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(root_path) DO UPDATE SET current_branch = excluded.current_branch
-             RETURNING id",
+            &format!(
+                "INSERT INTO checkouts (id, repository_id, root_path, current_branch)
+                 VALUES ({}, ?1, ?2, ?3)
+                 ON CONFLICT(root_path) DO UPDATE SET current_branch = excluded.current_branch
+                 RETURNING id",
+                unused_id("checkouts")
+            ),
             params![repository_id, root_path, branch],
             |r| r.get(0),
         )?;
@@ -1270,6 +1276,7 @@ impl Store {
             tx.execute("DELETE FROM meta WHERE key = ?1", params![key])?;
         }
         marks::forget_marks(&tx, root_path)?;
+        retire_id(&tx, "checkouts", checkout.id)?;
         tx.execute("DELETE FROM checkouts WHERE id = ?1", params![checkout.id])?;
         drop_if_unchecked_out(&tx, checkout.repo)?;
         tx.commit()
@@ -1715,6 +1722,28 @@ fn release(conn: &Connection, file_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// SQL for an id `table` has never given a row. SQLite's own choice reuses the
+/// highest once its row is deleted, and a pass still filling a dropped checkout
+/// would then write into whichever one is registered next.
+fn unused_id(table: &str) -> String {
+    format!(
+        "(SELECT MAX(COALESCE((SELECT MAX(id) FROM {table}), 0),
+                     COALESCE((SELECT CAST(value AS INTEGER) FROM meta
+                               WHERE key = 'retired_id:{table}'), 0)) + 1)"
+    )
+}
+
+/// Keep `id` from being given out again ([`unused_id`]) once its row goes.
+fn retire_id(conn: &Connection, table: &str, id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO meta (key, value) VALUES ('retired_id:' || ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET
+           value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+    )?
+    .execute(params![table, id])?;
+    Ok(())
+}
+
 /// A repository is the checkouts that hold it: once none do, its versions
 /// and name index are unreachable, so they go with the repository row.
 fn drop_if_unchecked_out(conn: &Connection, repository_id: i64) -> Result<()> {
@@ -1724,6 +1753,7 @@ fn drop_if_unchecked_out(conn: &Connection, repository_id: i64) -> Result<()> {
     if held {
         return Ok(());
     }
+    retire_id(conn, "repositories", repository_id)?;
     for sql in [
         "DELETE FROM name_sigs WHERE repository_id = ?1",
         "DELETE FROM name_index WHERE repository_id = ?1",
@@ -2846,7 +2876,8 @@ mod tests {
         assert_eq!(
             count(
                 &store,
-                "meta WHERE key NOT IN ('created_by', 'schema_by') AND key NOT LIKE 'cleanup:%'"
+                "meta WHERE key NOT IN ('created_by', 'schema_by', 'retired_id:checkouts')
+                   AND key NOT LIKE 'cleanup:%'"
             ),
             0,
             "its caches go with it"

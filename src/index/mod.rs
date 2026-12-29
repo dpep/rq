@@ -2934,6 +2934,40 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_dropped_under_never_writes_to_the_checkout_registered_next() {
+        // with files to write, and with none, where only its coverage would land
+        for file in [Some("w.rb"), None] {
+            let dir = Scratch::new("dropped-then-another");
+            if let Some(file) = file {
+                std::fs::write(dir.join(file), "class Widget\nend\n").unwrap();
+            }
+            let mut store = Store::open_in_memory().unwrap();
+            let root = dir.canonicalize().unwrap();
+            let key = root.to_string_lossy().into_owned();
+            let stale = store.register_checkout(&"local:/x", None, &key).unwrap();
+            store.forget_checkout(&key).unwrap();
+            let other = store
+                .register_checkout(&"local:/other", None, "/other")
+                .unwrap();
+
+            let failed = fill_checkout(
+                &mut store,
+                &dir,
+                &root,
+                stale,
+                crate::profile::span("test"),
+                &Pass::default(),
+            )
+            .map(|_| ())
+            .unwrap_err();
+            let e = vanished(&store, &key, stale, failed);
+            assert!(e.is::<Dropped>(), "{file:?}: {e}");
+            assert_eq!(store.checkout_totals(other.id).unwrap(), (0, 0), "{file:?}");
+            assert_eq!(store.coverage_status("/other").unwrap(), None, "{file:?}");
+        }
+    }
+
+    #[test]
     fn an_explicit_index_of_a_complete_checkout_marks_its_pass() {
         // so a `--drop` sees it running; taking the mark clears a dead pass's
         let dir = Scratch::new("explicit-mark");

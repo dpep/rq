@@ -4327,6 +4327,20 @@ should retry rather than repair. No `--force`: the remedy for a busy checkout is
 the holder, whose pid the message names; a crashed one's mark already doesn't block, and
 a `--force` that dropped under a live pass would only bring back the race.
 
+### D64 addendum — a dropped checkout's id is never given out again
+
+SQLite gives a new row the highest id plus one, so dropping the newest checkout freed its id
+for the next one registered. A pass that had lost its checkout then failed on no foreign
+key: it wrote its files into the other checkout, marked it complete, and exited 0. Deleting a
+checkout or a repository now records its id in `meta` (`retired_id:*`), in the delete's own
+transaction, and a new row's id is above both that and every id in the table. The pass's
+next insert fails on its foreign key, which is already read as the drop.
+
+*Not `AUTOINCREMENT`*, which promises the same: it needs both tables rebuilt under a new
+schema version, setting every older rq on a side store (D51). *Not a check in each write*: a
+pass writes by checkout id from half a dozen places, and the next one added would have to
+remember. An older rq sharing the store still picks its own ids, so it can reuse one.
+
 ## D65 — The store hands its free pages back after indexing, in the background
 
 **Adopted**, 2026-10-17. `src/store/cleanup.rs` (policy), `src/store/storage.rs` (the

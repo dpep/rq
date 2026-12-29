@@ -7,6 +7,15 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Fixed
+
+- **An index whose checkout is dropped part-way no longer fills another
+  repo's.** When a different repo was registered just after the drop, the
+  running index could write its files there and exit 0. It reports `busy`
+  (exit 75), as any index dropped part-way does.
+
 ## 0.62.0 — 2026-12-28
 
 ### Added

@@ -248,7 +248,8 @@ usage_daily (
 -- edits (by checkout id where a pass writes them, by root where a search
 -- reads them before any pass registered the checkout); and for the database,
 -- the rq versions that created it and wrote its schema (`created_by`,
--- `schema_by`) and what its background cleanup last did (`cleanup:*`, D65)
+-- `schema_by`), what its background cleanup last did (`cleanup:*`, D65), and
+-- the highest checkout and repository id dropped (`retired_id:*`, D64)
 meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL );
 ```
 
