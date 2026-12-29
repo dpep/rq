@@ -676,6 +676,17 @@ fn show_prints_the_definition_named_in_full_over_nested_namesakes() {
         let src = format!("module {outer}\n{}end\n", account("nested"));
         fs::write(dir.join(format!("{outer}.rb")), src).unwrap();
     }
+    fs::create_dir_all(dir.join("benchmark")).unwrap();
+    fs::write(
+        dir.join("benchmark/vec.rb"),
+        "class Vec3\n  def bench; end\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("shapes.rb"),
+        "module Shapes\n  class Vec3\n    def library; end\n  end\nend\n",
+    )
+    .unwrap();
     fs::write(dir.join("mpsc.rs"), "pub struct SendError(u8);\n").unwrap();
     fs::write(
         dir.join("watch.rs"),
@@ -693,6 +704,20 @@ fn show_prints_the_definition_named_in_full_over_nested_namesakes() {
     // a scope typed picks its own
     let (_, out) = rq(&db, &dir, &["--show", "Admin::Account"]);
     assert!(out.contains(":nested"), "{out}");
+
+    // a benchmark's top-level class doesn't win over the library's nested one
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "Vec3"], &[], None);
+    assert!(out.contains("def library"), "{out}");
+    assert!(
+        !out.contains("def bench") && err.contains("1 more"),
+        "{err}"
+    );
+    // unless that is where the question was asked about
+    let (_, out) = rq(&db, &dir, &["--show", "Vec3", "benchmark"]);
+    assert!(out.contains("def bench"), "{out}");
+    let anchored = ["--show", "Vec3", "--anchor", "benchmark/vec.rb:2"];
+    let (_, out) = rq(&db, &dir, &anchored);
+    assert!(out.contains("def bench"), "{out}");
 
     // Rust's file modules aren't recorded, so neither of these is the whole name
     let (_, out) = rq(&db, &dir, &["--show", "SendError"]);

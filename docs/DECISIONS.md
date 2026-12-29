@@ -5279,3 +5279,24 @@ broadcast's because one `mod error` is a file and the other inline, and a JavaSc
 
 *Reverses if:* agents are seen reading past the bodies to search again (then the budget is
 too big), or a wrong winner is taken for the answer despite the note.
+
+## D78 — Benchmark, sample and integration trees take the test penalty
+
+**Adopted**, 2026-12-29. Reading `--show`'s winners (D77): a benchmark's top-level `Vec`
+beat irb's nested one, and a sample app's `Health` the library's.
+
+*The rule.* `bench`, `benches`, `benchmark`, `benchmarks`, `sample` and `samples` are
+`example_path` directories, as D29's are, and `integration` a `test_path` one. Libraries
+give their own code these names too (`lib/benchmark/`), so they count only beside the
+source: not under `lib`, `src` or `app`, nor under a directory that is a test or example
+tree already, whose own name then still decides what the anchor's tree is (D60).
+
+*Measured* (`make recall BASE=main --anchored`): 9 sources up, 0 down, no lost #1 or top
+10; anchored, 0 lost. Asked without an anchor, 12 fewer of the 908 import sites come
+first (493 → 481): the sites in these trees are next.js's and zod's benches importing
+their own files, which is what `--anchor` is for.
+
+*Left out:* `tool/` and `script/`. Discourse's AI tools and automation scripts are product
+code, and Ruby's `tool/` is not; the name doesn't say.
+
+*Reverses if:* a project keeps its product under one of these names at the top level.

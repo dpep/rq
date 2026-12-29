@@ -536,6 +536,9 @@ why a result ranked where it did:
 - **example path** — so does a definition under an example, demo or docs app
   (`examples/`, `example/`, `_examples/`, `demo/`, `demos/`, `docs/`,
   `dev-docs/`; not `doc/`, often a library's own package) — `example_path` (D29).
+  A benchmark or sample tree (`bench/`, `benches/`, `benchmark(s)/`, `sample(s)/`)
+  counts too, and `integration/` as a test tree, unless it is inside `lib/`,
+  `src/` or `app/`, where the name is the library's own (D78).
   None of the three applies in the `--anchor`'s own file: asked from inside a
   test, that file's definitions are the context (D31). Nor to a definition in
   the anchor's own tree, the innermost test or example directory holding it and

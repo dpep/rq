@@ -1475,27 +1475,57 @@ pub(crate) fn joiners_eq(a: &str, b: &str) -> bool {
     }
 }
 
-/// Is this repo-relative path an example, demo or docs app — code that shows
-/// the library rather than being it? Whole directory segments, as for tests.
+/// Is this repo-relative path an example, demo, docs app or benchmark — code
+/// that shows or exercises the library rather than being it? Whole directory
+/// segments, as for tests.
 /// Not `doc/`: in Go and Rust that's usually the library's own package
 /// (ripgrep's `flags/doc/`, tokio's `src/doc/`).
 fn in_example_path(file: &str) -> bool {
-    let dirs = file.rsplit_once('/').map_or("", |(d, _)| d);
-    dirs.split('/').any(is_example_dir)
+    dirs(file).any(is_example_dir)
 }
 
-fn is_example_dir(seg: &str) -> bool {
+/// Each directory of `file`, outermost first, as the path above it and its name.
+fn dirs(file: &str) -> impl Iterator<Item = (&str, &str)> {
+    file.match_indices('/').map(|(end, _)| {
+        let dir = &file[..end];
+        dir.rsplit_once('/').unwrap_or(("", dir))
+    })
+}
+
+fn is_example_dir((above, name): (&str, &str)) -> bool {
+    match name {
+        "bench" | "benches" | "benchmark" | "benchmarks" | "sample" | "samples" => {
+            beside_source(above)
+        }
+        _ => names_examples(name),
+    }
+}
+
+fn is_test_dir((above, name): (&str, &str)) -> bool {
+    names_tests(name) || name == "integration" && beside_source(above)
+}
+
+fn names_examples(name: &str) -> bool {
     matches!(
-        seg,
+        name,
         "example" | "examples" | "_examples" | "demo" | "demos" | "docs" | "dev-docs"
     )
 }
 
-fn is_test_dir(seg: &str) -> bool {
+fn names_tests(name: &str) -> bool {
     matches!(
-        seg,
+        name,
         "test" | "tests" | "spec" | "specs" | "__tests__" | "__mocks__" | "testdata" | "fixtures"
     )
+}
+
+/// Is a directory under `above` beside the project's source, not inside it or
+/// a test or example tree? A name libraries also give their own code
+/// (`lib/benchmark/`) says something only there.
+fn beside_source(above: &str) -> bool {
+    !above
+        .split('/')
+        .any(|d| matches!(d, "lib" | "src" | "app") || names_tests(d) || names_examples(d))
 }
 
 /// The test or example tree `file` belongs to, with a trailing `/`: the
@@ -1505,17 +1535,13 @@ fn is_test_dir(seg: &str) -> bool {
 /// apps, and only the anchor's own is its context (D60). `None` when no
 /// directory does: a `foo.test.ts` is secondary by its own name.
 pub(crate) fn secondary_tree(file: &str) -> Option<&str> {
-    let dirs = file.rsplit_once('/')?.0;
-    let mut segs = dirs.split('/');
-    let mut at = 0;
-    let mut tree = None;
-    while let Some(seg) = segs.next() {
-        at += seg.len() + 1;
-        if is_test_dir(seg) || is_example_dir(seg) {
-            tree = Some(at + segs.clone().next().map_or(0, |below| below.len() + 1));
-        }
-    }
-    tree.map(|e| &file[..e])
+    let (above, name) = dirs(file)
+        .filter(|&d| is_test_dir(d) || is_example_dir(d))
+        .last()?;
+    let slash = usize::from(!above.is_empty());
+    let at = above.len() + slash + name.len() + 1;
+    let below = file[at..].split_once('/').map_or(0, |(d, _)| d.len() + 1);
+    Some(&file[..at + below])
 }
 
 /// Does this repo-relative path look like test/spec code?
@@ -1527,13 +1553,10 @@ pub(crate) fn secondary_tree(file: &str) -> Option<&str> {
 /// `test_foo.py` beside its source is the cheaper error, and the `tests/`
 /// directory those normally live in is caught anyway.
 fn in_test_path(file: &str) -> bool {
-    let (dirs, name) = match file.rsplit_once('/') {
-        Some((d, n)) => (d, n),
-        None => ("", file),
-    };
+    let name = file.rsplit_once('/').map_or(file, |(_, n)| n);
     // whole segments only, so a library *about* testing (`.../testing/`) stays
     // unpenalized
-    if dirs.split('/').any(is_test_dir) {
+    if dirs(file).any(is_test_dir) {
         return true;
     }
     if name == "conftest.py" {
@@ -1586,6 +1609,32 @@ mod tests {
         ] {
             assert!(!in_test_path(p), "should not be a test path: {p}");
         }
+    }
+
+    #[test]
+    fn benchmarks_samples_and_integration_suites_are_secondary_beside_the_source() {
+        for p in [
+            "benchmark/vec.rb",
+            "crates/widget/benches/parse.rs",
+            "samples/basic/app.rb",
+        ] {
+            assert!(in_example_path(p), "should be secondary: {p}");
+        }
+        assert!(in_test_path("integration/apps/rack/app/health.rb"));
+        // inside the source, the name is the library's own
+        for p in [
+            "lib/benchmark/timing.rb",
+            "src/sample/mod.rs",
+            "app/services/integration/sync.rb",
+        ] {
+            assert!(!in_example_path(p) && !in_test_path(p), "library: {p}");
+        }
+        // within a test tree they don't narrow what the anchor's own tree is
+        assert_eq!(
+            secondary_tree("test/integration/cart/index.js"),
+            Some("test/integration/")
+        );
+        assert_eq!(secondary_tree("bench/cart/run.js"), Some("bench/cart/"));
     }
 
     #[test]

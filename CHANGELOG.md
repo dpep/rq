@@ -30,6 +30,10 @@ and aren't listed; see `git log` for those.
 - **An owner typed in full beats one that only ends in it.** `rq 'Account#open?'`
   ranks `Account`'s own method above `Admin::Account`'s, where the two used to
   tie and the longer body or the first path won.
+- **Benchmarks and sample code rank below the code they exercise**, as tests and
+  examples do: `bench/`, `benches/`, `benchmark(s)/`, `sample(s)/` and
+  `integration/`, unless inside `lib/`, `src/` or `app/`. A search in or anchored
+  to one still counts it fully.
 - **`--show` prints the Ruby definition you named in full.** `rq --show Account` prints
   the top-level class even when other `Account`s are nested in other scopes.
 
