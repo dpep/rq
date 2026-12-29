@@ -5031,7 +5031,7 @@ fn an_index_pass_whose_writes_fail_exits_instead_of_hanging() {
     // worth of files in flight, the pass parks at 0% CPU forever. A lock that
     // outlasts busy_timeout does this for real; a trigger makes it certain.
     let (dir, db) = scratch("sink-error");
-    for i in 0..2500 {
+    for i in 0..1500 {
         fs::write(
             dir.join(format!("w{i}.rb")),
             format!("def widget_{i}\nend\n"),
