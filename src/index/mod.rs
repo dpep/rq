@@ -672,22 +672,43 @@ fn fs_walk_candidates(
     deadline: Option<Instant>,
     unwalked: Unwalked,
 ) -> impl Iterator<Item = std::path::PathBuf> {
-    roots.into_iter().flat_map(move |root| {
-        let unwalked = unwalked.clone();
-        walk(&root)
-            .filter_entry(move |_| !past(deadline))
-            .build()
-            .filter_map(move |entry| {
-                entry
-                    .map_err(|e| {
-                        let at = unwalked_at(&e, &root);
-                        unwalked.lock().expect("unwalked lock").extend(at);
-                    })
-                    .ok()
-            })
-            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-            .map(ignore::DirEntry::into_path)
-    })
+    use ignore::WalkState;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1024);
+    let walker = std::thread::spawn(move || {
+        for root in roots {
+            let walk = walk(&root)
+                .filter_entry(move |_| !past(deadline))
+                .threads(parse_jobs())
+                .build_parallel();
+            walk.run(|| {
+                let (tx, unwalked, root) = (tx.clone(), &unwalked, &root);
+                Box::new(move |entry| {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            let at = unwalked_at(&e, root);
+                            unwalked.lock().expect("unwalked lock").extend(at);
+                            return WalkState::Continue;
+                        }
+                    };
+                    let file = entry.file_type().is_some_and(|t| t.is_file());
+                    if file && tx.send(entry.into_path()).is_err() {
+                        return WalkState::Quit; // the pass stopped reading
+                    }
+                    WalkState::Continue
+                })
+            });
+        }
+    });
+    // A walk that panicked closes the channel as a finished one does, and the
+    // pass would forget every file it never saw: so the end joins it.
+    let mut walker = Some(walker);
+    rx.into_iter().chain(std::iter::from_fn(move || {
+        if let Err(panic) = walker.take()?.join() {
+            std::panic::resume_unwind(panic);
+        }
+        None
+    }))
 }
 
 /// Paths a filesystem walk failed to read (see [`fs_walk_candidates`]).
@@ -3059,6 +3080,21 @@ mod tests {
         };
         assert_eq!(files(None), 1);
         assert_eq!(files(Some(Instant::now())), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "unwalked lock")]
+    fn a_filesystem_walk_that_panics_never_reads_as_finished() {
+        // it would pass for a tree with no files, and the pass forget them all
+        let unwalked = Unwalked::default();
+        let poison = unwalked.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poison.lock();
+            panic!("poison the lock");
+        })
+        .join();
+        let missing = vec![std::path::PathBuf::from("/dev/null/under-a-file")];
+        fs_walk_candidates(missing, None, unwalked).count();
     }
 
     #[test]
