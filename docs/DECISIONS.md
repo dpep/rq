@@ -5093,3 +5093,23 @@ order. On ripgrep, `*Error` went from `ErrorKind` ×2 first to `Error` ×3, `Sin
 
 *Reverses if:* glob queries in real use turn out to mean shell anchoring (a tail meant as
 the name's end), at which point the end bonus extends to unstarred ends.
+
+## D73 — `--show a,b` reads several definitions; the names are comma-separated
+
+*What.* `--show` splits its query on commas and answers each name in turn, as a batch over
+one session: the index is brought up to date once, each NDJSON row carries its `query`, and
+the exit code is a batch's (0 if any matched).
+
+*Why.* Reading a few function bodies from a known file is a common thing an agent does, and
+one name per call sent it to `rg -n "fn a|fn b" -A20` instead, which guesses where each body
+ends.
+
+*Why commas.* A word after the query is always a PATH, and one that doesn't exist is an
+error, not a filter. Taking `--show a b FILE` would mean deciding by what's on disk whether
+`b` is a name, so a mistyped path would become a lookup. No language rq reads has a comma in
+a name.
+
+*Why `--json` is refused.* It is one document, and `--show`'s is one object. NDJSON is how
+rq already frames several answers.
+
+*Reverses if:* callers keep typing names separated by spaces, seen as exit 66 on `--show`.

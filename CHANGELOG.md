@@ -7,6 +7,15 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Added
+
+- **`--show` takes several names: `rq --show a,b src/x.rs`.** Each is answered
+  in the order asked, and an unclear name or a miss doesn't stop the others;
+  exit 0 if any matched. With `--ndjson` every row carries the `query` it
+  answers. `--json` is refused (exit 64).
+
 ## 0.61.3 — 2026-11-23
 
 ### Fixed

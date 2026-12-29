@@ -36,6 +36,16 @@ over a search followed by a separate file read:
 rq WidgetProcessor --show --json
 ```
 
+Want several bodies, where you'd otherwise reach for `rg -A`? Separate the
+names with commas. A path, `-k` or leading kind applies to all of them. Use
+`--ndjson` (`--json` is refused): every row carries the `query` it answers, and
+a miss is `{"query": …, "status": "no_match"}`. Exit 0 means at least one
+matched, so check each row.
+
+```sh
+rq --show perform,retry_later app/services/widget_processor.rb --ndjson
+```
+
 When you're reading a file and look up a name used in it, pass where you are
 with `--anchor` (see below). It's the single biggest ranking win you can give
 rq.

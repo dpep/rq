@@ -115,6 +115,28 @@
 .total: int
 .visibility: string
 
+## search: --show of several names
+.: object
+.body: string
+.confidence: float
+.end_line: int
+.features: array
+.features[]: string
+.file: string
+.kind: string
+.language: string
+.line: int
+.name: string
+.parent: string
+.query: string
+.repo: string
+.root: string
+.signature: string
+.source: string
+.status: string
+.total: int
+.visibility: string
+
 ## search: miss
 .: object
 .query: string

@@ -594,6 +594,49 @@ fn show_prints_the_body_when_confident_and_lists_when_not() {
 }
 
 #[test]
+fn show_answers_each_of_several_names() {
+    let (dir, db) = scratch("show-several");
+    fs::write(
+        dir.join("a.rb"),
+        "class Widget\n  def go\n    42\n  end\n\n  def stop\n    7\n  end\nend\n",
+    )
+    .unwrap();
+    fs::write(dir.join("b.rb"), "def stop\n  :elsewhere\nend\n").unwrap();
+    git_init_commit(&dir);
+
+    // the first question of a cold repo: indexed before any name is answered
+    let (code, out, err) = rq_full(&db, &dir, &["--show", "go,nope, stop", "a.rb"], &[], None);
+    assert_eq!(code, 0, "{out}{err}");
+    let (go, stop) = (out.find("42").unwrap(), out.find("7\n").unwrap());
+    assert!(go < stop, "in the order asked: {out}");
+    assert!(!out.contains(":elsewhere"), "PATH narrows each: {out}");
+    assert!(err.contains("nope"), "a miss is named: {err}");
+
+    // one row per name, each saying which it answers
+    let (code, out) = rq(&db, &dir, &["--show", "go,nope,stop", "a.rb", "-J"]);
+    assert_eq!(code, 0, "{out}");
+    let rows: Vec<_> = out.lines().map(json).collect();
+    let asked: Vec<_> = rows.iter().map(|r| r["query"].as_str().unwrap()).collect();
+    assert_eq!(asked, ["go", "nope", "stop"], "{out}");
+    assert!(rows[0]["body"].as_str().unwrap().contains("42"), "{out}");
+    assert_eq!(rows[1]["status"], "no_match", "{out}");
+    assert!(rows[2]["body"].as_str().unwrap().contains('7'), "{out}");
+
+    // a leading kind covers every name
+    let (_, out) = rq(&db, &dir, &["--show", "class", "Widget,go", "-J"]);
+    let rows: Vec<_> = out.lines().map(json).collect();
+    assert_eq!(rows[0]["kind"], "class", "{out}");
+    assert_eq!(rows[1]["status"], "no_match", "{out}");
+
+    let (code, _) = rq(&db, &dir, &["--show", "nope,nada"]);
+    assert_eq!(code, 1, "nothing found");
+    // one document can't frame several answers, as for a batch
+    let (code, out) = rq(&db, &dir, &["--show", "go,stop", "--json"]);
+    assert_eq!((code, json(&out)["kind"].as_str()), (64, Some("usage")));
+    assert!(out.contains("--ndjson"), "{out}");
+}
+
+#[test]
 fn a_leading_kind_keyword_filters_like_dash_k() {
     // `rq class Widget` and `rq method go` scope by kind without needing -k, and
     // without quoting. A same-named symbol of another kind is filtered out.

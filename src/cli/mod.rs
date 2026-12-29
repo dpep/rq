@@ -63,6 +63,7 @@ rq perform activejob           the perform under activejob/\n  \
 rq save -o                     open the best match in your editor\n  \
 rq save --explain              the score behind each result\n  \
 rq save --json                 JSON, for editors, scripts and agents\n  \
+rq --show save,load app/w.rb   print each one's source\n  \
 rq --symbols app/w.rb          outline a file, in line order\n\n\
 SHORT FLAGS (easy to misread):\n  \
 -l is --limit, not --lang (that's -x)\n\n\
@@ -174,7 +175,8 @@ struct Cli {
     /// Print the definition's source, when the top match is clear.
     ///
     /// Otherwise prints the list. Pipe it to a pager: `rq --show foo | less`.
-    /// JSON adds a `body` field.
+    /// JSON adds a `body` field. Several names, comma-separated, are each
+    /// answered in turn: `rq --show foo,bar src/x.rs`.
     #[arg(help_heading = "Output", long, conflicts_with_all = ["open", "web", "mode"])]
     show: bool,
 
@@ -403,10 +405,11 @@ fn dispatch(cli: Cli) -> ExitCode {
     }
     // path filters: trailing positionals (rg-style) plus any --path flags
     let mut paths = cli.path.clone();
-    match cli.target {
+    match &cli.target {
         Some(target) => {
             // a leading kind keyword (`rq class Foo`) is shorthand for `-k`
-            let (keyword, query, dirs) = read_query(target, cli.dirs.clone(), !cli.kind.is_empty());
+            let (keyword, query, dirs) =
+                read_query(target.clone(), cli.dirs.clone(), !cli.kind.is_empty());
             let kind_keyword = keyword.is_some();
             kinds.extend(keyword.unwrap_or_default().iter().map(|k| k.to_string()));
             paths.extend(dirs);
@@ -415,28 +418,29 @@ fn dispatch(cli: Cli) -> ExitCode {
                 Err(code) => return code,
             };
             session.anchor = cli.anchor.as_ref().map(|a| session.anchor_at(a));
-            ExitCode::from(cmd_search(
-                &mut session,
-                &SearchArgs {
-                    query: &query,
-                    echo: &query,
-                    explain: cli.explain,
-                    out,
-                    paths: &paths,
-                    kinds: &kinds,
-                    langs: &langs,
-                    want: requested_limit(cli.limit),
-                    no_wait: cli.no_wait,
-                    wait: cli.wait,
-                    open: cli.open,
-                    web: cli.web,
-                    all_repos: cli.all_repos,
-                    show: cli.show,
-                    batch: false,
-                    anchored: cli.anchor.is_some(),
-                    kind_keyword,
-                },
-            ))
+            let args = SearchArgs {
+                query: &query,
+                echo: &query,
+                explain: cli.explain,
+                out,
+                paths: &paths,
+                kinds: &kinds,
+                langs: &langs,
+                want: requested_limit(cli.limit),
+                no_wait: cli.no_wait,
+                wait: cli.wait,
+                open: cli.open,
+                web: cli.web,
+                all_repos: cli.all_repos,
+                show: cli.show,
+                batch: false,
+                anchored: cli.anchor.is_some(),
+                kind_keyword,
+            };
+            match show_names(&query).filter(|_| cli.show) {
+                Some(names) => cmd_show_each(&mut session, &cli, &args, &names),
+                None => ExitCode::from(cmd_search(&mut session, &args)),
+            }
         }
         // No query, but a pipe on stdin: each line is one, all sharing this
         // run's store, repo resolution and warm.

@@ -308,6 +308,52 @@ pub(super) fn cmd_batch(
     ExitCode::from(outcome.expect("a batch has a line"))
 }
 
+/// The names in a `--show` query, when it lists several (`--show a,b`). No
+/// language rq reads has a comma in a name, and a word after the query is
+/// always a PATH.
+pub(super) fn show_names(query: &str) -> Option<Vec<&str>> {
+    let names: Vec<&str> = query
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    (names.len() > 1).then_some(names)
+}
+
+/// `--show a,b`: each name's definition in turn, sharing one run as a batch
+/// does and ending with a batch's outcome.
+pub(super) fn cmd_show_each(
+    session: &mut Session,
+    cli: &Cli,
+    args: &SearchArgs,
+    names: &[&str],
+) -> ExitCode {
+    if args.out == Output::Json {
+        return fail(
+            args.out,
+            Failure::Usage,
+            format_args!(
+                "rq: several names are answered one object per line — use --ndjson, not --json"
+            ),
+        );
+    }
+    freshen(session, cli);
+    let mut outcome = None;
+    for (i, &name) in names.iter().enumerate() {
+        if i > 0 && args.out == Output::Text {
+            println!();
+        }
+        let one = SearchArgs {
+            query: name,
+            echo: name,
+            batch: true,
+            ..*args
+        };
+        outcome = outcome.max(Some(cmd_search(session, &one)));
+    }
+    ExitCode::from(outcome.expect("several names"))
+}
+
 /// Bring a batch's index up to its worktree: ask whether the worktree moved
 /// since it was indexed, and warm a cold or edited repo to completion before
 /// the next answer, so a page of misses never means only "not indexed yet".
@@ -1020,7 +1066,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // through to the normal ranked list (rq won't dump a body it isn't sure of).
     if counted_early
         && show
-        && let Some(shown) = show_top_definition(&mut hits, query, out, ranked)
+        && let Some(shown) = show_top_definition(args, &mut hits, ranked)
     {
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))

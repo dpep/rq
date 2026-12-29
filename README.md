@@ -56,6 +56,7 @@ rq <query> -l/--limit N     # cap the number of results (default 10; 0 = every m
 rq <query> -a/--all-repos   # search every indexed checkout (default: just the one you're in)
 rq <query> --anchor F:LINE  # rank as if asked from that line (F:LINE[:COL])
 rq <query> --show           # print the definition's source (confident match only)
+rq --show a,b [DIR...]      # each name's source, in turn
 rq <query> -o/--open        # open the best match in your editor
 rq <query> -w/--web         # open the best match on GitHub, pinned to a pushed sha
 rq < names.txt              # one query per line; NDJSON answers (batch mode)
@@ -162,7 +163,7 @@ that doesn't apply is **omitted**, never `null`.
 | `also_in` | with `declarations` | `file:line` of the other declarations. |
 | `total` | search | Matches the window was drawn from, before `--limit`. |
 | `explain` | `--explain` | Feature name → score contribution, in whole points. |
-| `query` | batch mode, on every row but a refusal | The stdin line this row answers; on a line that isn't UTF-8, its text with each invalid byte as `\u{FFFD}`. |
+| `query` | batch mode and `--show a,b`, on every row but a refusal | The stdin line or name this row answers; on a line that isn't UTF-8, its text with each invalid byte as `\u{FFFD}`. |
 | `warming` | search, while the checkout's index is still being built | `{read, of, interrupted, phase, phase_secs, hint}`: files the index holds, files the tree spans (what git tracks, less a sparse checkout's files outside its cone, plus anything else the index holds; omitted outside git, where nothing counts the tree, and then `confidence` is 0), whether nothing is indexing it, what a live pass over it is doing — `reading`, or `finishing` (rebuilding the name index and reading commit times, when `read` stands still for a while) — and for how many whole seconds (both omitted when no pass reports one, such as an older rq's), and what to run. A better match may be in a file not read yet, so `confidence` is scaled by `read / of` — on every result from that checkout, `live` ones too, so they compare. |
 
 ### Misses and exit codes
@@ -265,10 +266,13 @@ exits `1`.
 `--show` locates and reads in one call. When the top match's confidence is at
 least 0.85 it prints the full `line..=end_line` span (`body` in JSON); otherwise
 it prints the ranked list, so it never dumps a definition it isn't sure about.
+Separate names with commas to read several. Each is answered in the order
+asked: its source, its ranked list, or a miss that names it.
 
 ```sh
 rq ActiveSupport::HashWithIndifferentAccess --show   # confident: prints the class
 rq perform --show                                    # a hundred-odd candidates: prints the list
+rq --show save,destroy app/models/widget.rb          # both bodies, one call
 ```
 
 ### Other commands

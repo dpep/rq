@@ -157,6 +157,12 @@ fn every_structured_answer_keeps_its_shape() {
             vec!["Widget", "--show", "--json"],
             "",
         ),
+        (
+            "search: --show of several names",
+            dir,
+            vec!["Widget,NoSuchThing", "--show", "--ndjson"],
+            "",
+        ),
         ("search: miss", dir, vec!["NoSuchThing", "--json"], ""),
         (
             "search: scope miss",

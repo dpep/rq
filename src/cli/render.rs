@@ -14,14 +14,6 @@ pub(super) fn render_hits(
     // total while delaying this one is a regression.
     let render_span = crate::profile::span("render");
     if args.batch {
-        // One stream, many questions: tag each row with the query it answers,
-        // the same way `no_match_code` already tags a miss.
-        #[derive(serde::Serialize)]
-        struct Tagged<'a> {
-            query: &'a str,
-            #[serde(flatten)]
-            hit: &'a crate::search::Hit,
-        }
         let rows: Vec<Tagged> = hits
             .iter()
             .map(|hit| Tagged {
@@ -134,13 +126,21 @@ pub(super) fn read_signature(path: &std::path::Path, line: i64) -> Option<String
 /// `--show` never prints a definition it isn't sure about.
 const SHOW_CONFIDENCE: f64 = 0.85;
 
+/// One stream, many questions: a row tagged with the query it answers, the
+/// same way `no_match_code` already tags a miss.
+#[derive(serde::Serialize)]
+struct Tagged<'a> {
+    query: &'a str,
+    #[serde(flatten)]
+    hit: &'a crate::search::Hit,
+}
+
 /// `--show`: if the top hit is confident, read and print its full source span
 /// and return the exit code; otherwise return `None` to fall through to the
 /// ranked list. Emits a single object in JSON/NDJSON (with a `body` field).
 pub(super) fn show_top_definition(
+    args: &SearchArgs,
     hits: &mut [crate::search::Hit],
-    query: &str,
-    out: Output,
     ranked: f64,
 ) -> Option<Result<(), Failure>> {
     let top = hits.first()?;
@@ -154,11 +154,17 @@ pub(super) fn show_top_definition(
     });
     hits[0].body = body;
     let top = &hits[0];
-    let code = match out {
-        Output::Json | Output::Ndjson => {
-            // fail loudly on a serialize error, like every other JSON path
-            emit_json(out, top)
-        }
+    let query = args.query;
+    // fail loudly on a serialize error, like every other JSON path
+    let code = match args.out {
+        out @ (Output::Json | Output::Ndjson) if args.batch => emit_json(
+            out,
+            &Tagged {
+                query: args.echo,
+                hit: top,
+            },
+        ),
+        out @ (Output::Json | Output::Ndjson) => emit_json(out, top),
         Output::Text => {
             let color = match_color();
             let c = color.as_deref();
