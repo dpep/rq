@@ -545,7 +545,7 @@ impl Store {
         wal(&conn)?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; \
-             PRAGMA cache_size=-16384; PRAGMA mmap_size=268435456;",
+             PRAGMA cache_size=-4096; PRAGMA mmap_size=268435456;",
         )?;
         let user_version = |conn: &Connection| -> Result<i64> {
             conn.pragma_query_value(None, "user_version", |r| r.get(0))
@@ -871,9 +871,10 @@ impl Store {
                 let mut path_known = tx.prepare(
                     "SELECT 1 FROM files WHERE repository_id = ?1 AND path = ?2 LIMIT 1",
                 )?;
+                // not `RETURNING id`: SQLite journals each such statement
                 let mut add_version = tx.prepare(
                     "INSERT INTO files (repository_id, path, language, content_hash, generated)
-                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                 )?;
                 let mut map = tx.prepare(
                     "INSERT INTO checkout_files (checkout_id, path, file_id, mtime)
@@ -929,16 +930,13 @@ impl Store {
                                     }
                                 }
                             }
-                            let id: i64 = add_version.query_row(
-                                params![
-                                    repository_id,
-                                    f.path,
-                                    f.language,
-                                    f.content_hash,
-                                    f.generated
-                                ],
-                                |r| r.get(0),
-                            )?;
+                            let id = add_version.insert(params![
+                                repository_id,
+                                f.path,
+                                f.language,
+                                f.content_hash,
+                                f.generated
+                            ])?;
                             for s in symbols {
                                 insert.execute(params![
                                     repository_id,
