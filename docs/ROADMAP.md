@@ -73,7 +73,7 @@ Still open (only matters for a long-lived consumer; the CLI is sub-millisecond):
       budget (`RQ_WARM_BUDGET_MS`), single-flighted per repo via a pid-stamped
       lock in `meta`. The foreground only ever waits on the answer;
       `RQ_WARM_DETACH=0` spawns no child (recall runs, staged tests)
-- [x] fused walk→parse→write pipeline — `run_index` streams: one walk thread
+- [x] fused walk→parse→write pipeline — `run_index` streams: the walk
       feeds parse workers, which feed a writer committing in batches *as results
       arrive*. Walk and parse overlap (indexing starts on the first file found),
       and a budget-cut pass persists everything it parsed rather than losing the

@@ -231,7 +231,7 @@ If `rq` isn't on PATH, install it, then retry the search:
 brew install dpep/tools/rq      # macOS/Homebrew (builds from source; needs Rust at build time)
 ```
 
-No Homebrew? Build from source (needs the Rust toolchain):
+No Homebrew? Build from source (needs Rust, a C compiler and `make`):
 
 ```sh
 cargo install --git https://github.com/dpep/rq

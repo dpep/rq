@@ -9,7 +9,7 @@ which teaches Claude to drive it. You need both, and they install independently.
 brew install dpep/tools/rq      # macOS/Homebrew — builds from source, no runtime deps
 ```
 
-No Homebrew:
+No Homebrew (needs Rust, a C compiler and `make`):
 
 ```sh
 cargo install reference-query   # the crate is `reference-query`; the binary is `rq`

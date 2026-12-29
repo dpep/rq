@@ -15,7 +15,7 @@ ranked priorities resolve every design tension:
 3. speed over exhaustiveness
 
 The latency target is **< 50 ms perceived** for index-backed results in one
-repo (`--all-repos` pays for the wider question, ~100 ms on a 59-repo index,
+repo (`--all-repos` pays for the wider question, ~100 ms on a 28-repo index,
 D68), then
 *progressive improvement across calls*: a search answers from what is indexed
 and never waits to finish the index; warming carries on behind the answer, and
@@ -114,6 +114,8 @@ rather than leaking a language into `index`/`search`/scoring.
 ## SQLite schema
 
 WAL mode is mandatory — the background indexer writes while searches read.
+Reads go through a memory map (D8), so each connection's page cache is a small
+4 MB, holding mostly a writer's pages.
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -329,8 +331,9 @@ search only reads.
 
 - **One core, two entry points** — explicit (`index_under`, unbounded) and
   opportunistic (`index_budgeted`, time-bounded) both call `run_index`, which
-  differs only by parameters (active files, subtrees, deadline): one walk
-  thread streams candidates to parse workers, whose results are written in
+  differs only by parameters (active files, subtrees, deadline): one
+  enumeration (an explicit index walks the tree on every core) streams
+  candidates to parse workers, whose results are written in
   batches as they arrive — never collect-then-parse, so a pass cut short
   still keeps what it wrote; a cancelled one leaves the parsed backlog the
   writer hadn't reached to the next pass, so stopping is prompt.
@@ -373,7 +376,7 @@ search only reads.
   front; a worker that hashes a file to one of them skips the parse, and the
   write maps the checkout's path to the stored version. A second worktree costs
   a read and a hash per file plus parses of what differs: rails, a same-commit
-  worktree 170 ms against 850 cold, one 300 commits away 320 ms (D50). The
+  worktree 120 ms against 340 cold, one 300 commits away 260 ms (D50). The
   version a path stops using is deleted once no checkout maps it.
 - **Opportunistic + time-bounded** (`index_budgeted`) — the first query warms the
   index without blocking on a full walk: a small inline budget indexes the active

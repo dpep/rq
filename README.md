@@ -34,7 +34,7 @@ Definitions come from [prism](https://github.com/ruby/prism) for Ruby and
 brew install dpep/tools/rq      # builds from source; no runtime deps
 ```
 
-Or build it yourself — rq needs Rust only at build time:
+Or build it yourself, with Rust, a C compiler and `make`:
 
 ```sh
 cargo install --path .          # or: make install
@@ -461,11 +461,18 @@ The plugin is the better default; [`claude/INSTALL.md`](claude/INSTALL.md) cover
 
 ## Performance
 
-The in-process search pipeline measures p50 ~160 µs, max < 0.25 ms on a mid-size
-library (a few hundred symbols) — microseconds against a 50 ms first-answer
-budget. That budget is for a search in one repo: `-a` costs more as the index
-grows, about 100 ms for a short fuzzy query over 59 repos and 389k definitions
-(as of 2026-11-23, [D68](docs/DECISIONS.md)). Benchmark your own tree:
+As of 2026-12-29, on an M2 MacBook Air with other work running:
+
+| | |
+|---|---|
+| Search in a 2,000-definition library, in process | p50 0.3 ms, p95 1.2 ms |
+| `rq Middleware` in rails, whole command | 6 ms |
+| `rq usr` in rails, a short fuzzy query | 20 ms |
+| `rq -a usr` over 28 repos, 211k definitions | 105 ms |
+| `rq --index` on rails, from nothing | 0.34 s |
+
+The budget for a first answer is 50 ms, for a search in one repo; `-a` asks a wider
+question and can take longer ([D68](docs/DECISIONS.md)). Benchmark your own tree:
 `make bench REPO=/path/to/repo`.
 
 ## Scope

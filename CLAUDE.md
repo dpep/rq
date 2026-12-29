@@ -53,7 +53,7 @@ note the query and what you expected in your report; misses are logged in
 ## Language and toolchain
 
 Rust, single static binary. Tree-sitter for symbol extraction (prism for Ruby), `rusqlite` for
-storage (SQLite, WAL mode).
+storage (SQLite, WAL mode), jemalloc for allocation (D74).
 
 This machine's Rust came via Homebrew's keg-only `rustup`, so `cargo` may not be
 on `PATH`. Either add it once —
