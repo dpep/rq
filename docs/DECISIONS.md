@@ -5176,3 +5176,19 @@ wall gain that showed.
 
 *Reverses if* Linux measures the other way on footprint or instructions, or a platform rq
 ships to can't build jemalloc.
+
+## D75 — Every word for a callable is one filter
+
+**Adopted**, 2026-12-29. `method`, `function`, `fn`, `func` and `def`, and `-k m` and
+`-k f`, each select both kinds. Languages draw the line in different places and declare
+both sides with one keyword: a Rust method starts with `fn`, and Ruby has no functions, so
+`rq fn` could never answer there. The miss read as "not defined".
+
+The filter lost little. Names that are both a method and a function: none of mastodon's
+5,045, 1 of rails' 12,513, 0.8% of django's, 2.4% of rq's, 5.4% of trekr's (names with a
+vowel, 0.62.2). The `kind` field in the output still tells them apart.
+
+*Rejected:* saying in the miss that a method exists — a second command for an answer
+already in hand.
+
+*Reverses if:* a caller needs only one of the two and can't filter the output.

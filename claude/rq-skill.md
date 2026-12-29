@@ -147,8 +147,9 @@ each means one thing:
 - **Kind.** `rq save -k method`, or the shorthand `rq method save`. Kinds are
   `class`/`module`/`method`/`function`/`struct`/`enum`/`trait`/`constant`/
   `type`/`variant`/`macro`/`field` (shortcuts `c`/`mod`/`m`/`f`/`s`/`e`/`t`/`const`/`v`,
-  comma-separable: `-k m,f`; `interface`, `alias`, `member` and `property` work too).
-  `def` and `func` each mean method or function: `rq def save`.
+  comma-separable: `-k c,mod`; `interface`, `alias`, `member` and `property` work too).
+  `method`, `function`, `fn`, `func` and `def` are one filter, a method or a
+  function: `rq def save`, `rq fn save`. The `kind` field still says which.
   The kinds are shared across languages: a Go or TypeScript interface is a
   `trait`, a named type or alias (`type HandlerFunc func(…)`, `type Size = …`)
   a `type`, an enum member (Rust, TypeScript, a Python `Enum`) a `variant`, and
@@ -211,7 +212,7 @@ right span instead of scanning the whole thing.
 
 ```sh
 rq --symbols app/models/widget.rb --json
-rq --symbols app/models/widget.rb -k method --json   # just the methods
+rq --symbols app/models/widget.rb -k method --json   # just its methods and functions
 ```
 
 A file with no definitions is `no_match` (exit 1). A minified bundle is held

@@ -168,10 +168,8 @@ pub(super) fn read_query(
 pub(super) fn canonical_kind(s: &str) -> Option<&'static [&'static str]> {
     Some(match s.to_ascii_lowercase().as_str() {
         "c" | "class" => &["class"],
-        "m" | "method" => &["method"],
-        "f" | "fn" | "function" => &["function"],
-        // Ruby and Python's `def`, Go's `func`: one keyword declares both
-        "def" | "func" => &["method", "function"],
+        // languages split these differently, and declare both with one keyword
+        "m" | "method" | "f" | "fn" | "func" | "function" | "def" => &["method", "function"],
         "mod" | "module" => &["module"],
         "s" | "struct" => &["struct"],
         // `type` is any named type: an alias, and the structs that languages

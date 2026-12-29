@@ -114,8 +114,9 @@ struct Cli {
     /// All kinds: class, module, method, function, struct, enum, trait, constant,
     /// type, variant, macro, field. Shortcuts: c, mod, m, f, s, e, t, const, v.
     /// `interface` = trait, `alias` = type, `member` = variant, `property` =
-    /// field; `type` also takes structs; `def` and `func` each mean method or
-    /// function. Repeatable or comma-separated.
+    /// field; `type` also takes structs. `method`, `function`, `fn`, `func` and
+    /// `def` all mean the same: a method or a function. Repeatable or
+    /// comma-separated.
     #[arg(
         help_heading = "Narrow the search",
         short = 'k',
@@ -717,12 +718,12 @@ mod tests {
         // quoted: `rq 'method zoom'` — one arg, peel the first word
         assert_eq!(
             split_kind_keyword("method zoom".into(), vec![]),
-            (Some(&["method"][..]), "zoom".into(), vec![])
+            (Some(&["method", "function"][..]), "zoom".into(), vec![])
         );
-        // `fn` is an alias for function; composes with a qualifier tail
+        // composes with a qualifier tail
         assert_eq!(
             split_kind_keyword("fn".into(), d(&["Foo::run"])),
-            (Some(&["function"][..]), "Foo::run".into(), vec![])
+            (Some(&["method", "function"][..]), "Foo::run".into(), vec![])
         );
         // extra positionals after the query stay as rg-style path dirs
         assert_eq!(
@@ -829,18 +830,18 @@ mod tests {
 
     #[test]
     fn a_kind_normalizes_language_specific_spellings() {
-        assert_eq!(canonical_kind("f"), Some(&["function"][..]));
         // TypeScript's spellings land on the shared model's kinds
         assert_eq!(canonical_kind("interface"), Some(&["trait"][..]));
         // `type` is any named type; `alias` only the alias
         assert_eq!(canonical_kind("type"), Some(&["type", "struct"][..]));
         assert_eq!(canonical_kind("alias"), Some(&["type"][..]));
-        // `def` and `func` declare methods and functions alike; `fn` only the latter
-        for word in ["def", "func"] {
+        // every word for a callable selects both kinds of one
+        for word in ["def", "fn", "func", "function", "method"] {
             assert_eq!(canonical_kind(word), Some(&["method", "function"][..]));
             assert_eq!(keyword_kind(word), canonical_kind(word));
         }
-        assert_eq!(canonical_kind("fn"), Some(&["function"][..]));
+        assert_eq!(canonical_kind("f"), canonical_kind("fn"));
+        assert_eq!(canonical_kind("m"), canonical_kind("fn"));
         assert_eq!(canonical_kind("member"), Some(&["variant"][..]));
         assert_eq!(canonical_kind("property"), Some(&["field"][..]));
         assert_eq!(canonical_kind("macro"), Some(&["macro"][..]));

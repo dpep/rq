@@ -7,6 +7,15 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Changed
+
+- **`method`, `function`, `fn`, `func` and `def` are one filter: a method or a
+  function.** So are `-k m` and `-k f`. `rq fn save` used to miss a `save`
+  defined in an `impl` or a class. Output still says which each one is: to keep
+  only methods, filter on the `kind` field of `--json`.
+
 ## 0.62.2 — 2026-12-29
 
 ### Added

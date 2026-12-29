@@ -672,7 +672,7 @@ fn a_leading_kind_keyword_filters_like_dash_k() {
 }
 
 #[test]
-fn def_and_func_find_methods_and_functions() {
+fn any_word_for_a_callable_finds_methods_and_functions() {
     let (dir, db) = scratch("defkw");
     fs::write(
         dir.join("a.py"),
@@ -701,13 +701,17 @@ fn def_and_func_find_methods_and_functions() {
     for args in [
         &["def", "run"][..],
         &["func", "run"],
+        &["fn", "run"],
+        &["function", "run"],
+        &["method", "run"],
         &["def run"],
         &["run", "-k", "def"],
         &["run", "-k", "enum,func"],
+        &["run", "-k", "m"],
+        &["run", "-k", "f"],
     ] {
         assert_eq!(kinds(args), ["function", "method"], "{args:?}");
     }
-    assert_eq!(kinds(&["fn", "run"]), ["function"]);
     assert_eq!(kinds(&["def", "run", "a.py"]), ["method"], "PATH narrows");
 
     // alone, or with a -k, the word is a name; with a word after it, a kind

@@ -206,7 +206,7 @@ model, not leaking a language into `index`/`search`/scoring.
 - path filters — trailing positionals (rg-style `rq query dir…`) or `-p/--path`
 - `-k/--kind` — restrict to kind: class/module/method/function/struct/enum/trait/
   constant (`interface`=trait, `type`=struct, `const`=constant,
-  `def`/`func`=method or function)
+  `method`/`function`/`fn`/`func`/`def` all mean a method or a function)
 - `-x/--lang` — restrict to language: ruby/rust/go/python/typescript/javascript
   (prefix-matched; `r`=ruby+rust; aliases rb/rs/golang/ts/tsx/js/jsx)
 - `-l/--limit N` — cap the number of results
