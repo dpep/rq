@@ -7,6 +7,15 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Fixed
+
+- **Ctrl-C always quits.** While a search at a terminal waited on an index being built,
+  Ctrl-C could go unanswered until a long database query ended. rq now has half a second
+  to print the matches so far, and quits then whatever it is doing; a second Ctrl-C quits
+  at once. What was indexed is kept, and the next search carries on.
+
 ## 0.63.2 — 2026-12-30
 
 ### Fixed

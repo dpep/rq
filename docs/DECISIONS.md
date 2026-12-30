@@ -5541,3 +5541,25 @@ them again, and the next open drops them.
 
 *Reverses if:* a query needs a plan that depends on the data, where no single order is
 right for a small repo and a large one.
+
+## D82 — Ctrl-C ends rq within half a second, whatever it is doing
+
+*The rule.* A search waiting on an index at a terminal catches the first Ctrl-C to stop
+the pass and print the matches so far. It has half a second (`LAST_WORDS`); then a thread
+raises the signal again with its default action, which kills rq. A second Ctrl-C does the
+same at once. Everywhere else rq has no handler, and Ctrl-C kills it outright.
+
+*Why.* The flag the handler sets is read only between statements, and one SQLite statement
+can run for seconds, or minutes under a bad plan (D81): the one time someone most wants
+out, rq didn't leave. A clock needs no step's cooperation, so none can be missed.
+
+*Safe to kill.* Batches are committed as they are read, a transaction cut short rolls
+back, and a dead pass's mark is seen as dead, so the next search carries on.
+
+*Rejected:*
+- **No handler at all**: simpler, but loses the matches so far, which are usually ready.
+- **Interrupting the statement** (`sqlite3_interrupt`, on both connections): every step that
+  isn't SQL needs its own check, git and parsing included, and one missed is the same bug.
+
+*Reverses if:* rq holds something a kill would leave broken, such as a file it writes in
+place.

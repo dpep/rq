@@ -524,9 +524,13 @@ fn others_open(store: &Store, here: Option<&str>) -> Option<String> {
 /// promptly and prints the best partial results instead of killing the process.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Set by the SIGINT handler alone: an answered search sets `INTERRUPTED` too.
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
 extern "C" fn on_sigint(_: libc::c_int) {
-    // Async-signal-safe: a lone relaxed atomic store — no allocation, no locks.
+    // Async-signal-safe: relaxed atomic stores — no allocation, no locks.
     INTERRUPTED.store(true, Ordering::Relaxed);
+    SIGNALLED.store(true, Ordering::Relaxed);
 }
 
 /// Whether the wait was stopped, by Ctrl-C or (once answered) by the search.
@@ -534,17 +538,35 @@ pub(super) fn stopped() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
 }
 
+/// How long rq has after a Ctrl-C to print what it knows.
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
 /// Install the SIGINT handler once. Scoped to the escalation path: a normal fast
 /// query keeps the default behavior (Ctrl-C kills it outright).
+///
+/// The flag is read only between steps, and one statement can run for minutes,
+/// so a thread ends rq as the signal would have once [`LAST_WORDS`] is up. A
+/// second Ctrl-C meets the default at once.
 fn install_interrupt_handler() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: a zeroed sigaction is valid (empty mask, no flags), its handler
-    // is async-signal-safe, and `Once` keeps the install single-threaded.
-    ONCE.call_once(|| unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_sigint as *const () as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+    ONCE.call_once(|| {
+        // SAFETY: a zeroed sigaction is valid (empty mask, no flags), its handler
+        // is async-signal-safe, and `Once` keeps the install single-threaded.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_sigint as *const () as usize;
+            action.sa_flags = libc::SA_RESETHAND;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+        }
+        std::thread::spawn(|| {
+            while !SIGNALLED.load(Ordering::Relaxed) {
+                std::thread::sleep(FUTILE_TICK);
+            }
+            std::thread::sleep(LAST_WORDS);
+            // SAFETY: SA_RESETHAND put the default action back, which ends the process.
+            unsafe { libc::raise(libc::SIGINT) };
+        });
     });
 }
 

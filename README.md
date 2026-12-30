@@ -429,7 +429,7 @@ index, files you're changing on this branch first, and once your answer prints
 a detached, low-priority process finishes the sweep in the background. A
 **cold** repo is the exception: the first query indexes until it can answer
 rather than report a false miss. On a terminal, a progress line appears if that
-takes longer than half a second, and Ctrl-C stops it. It's a one-time cost — the
+takes longer than half a second, and Ctrl-C stops it, printing any matches so far. It's a one-time cost — the
 index persists and self-heals as you search, re-reading edited files and
 reconciling tracked files added and removed. It indexes what git tracks: a
 brand-new file is found once it's `git add`ed, or after `rq --index`, which walks

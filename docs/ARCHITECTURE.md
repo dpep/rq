@@ -400,7 +400,7 @@ search only reads.
   - **Humans** (a TTY, plain text) also get a one-line "indexing…" progress
     heads-up on stderr after ~500 ms and a graceful **Ctrl-C** (a `SIGINT` handler
     over `libc`, installed only on this path) that aborts and prints the best
-    partial results. Interactive waits are unbounded — Ctrl-C is the escape —
+    partial results if it can within half a second, and is killed if not (D82). Interactive waits are unbounded — Ctrl-C is the escape —
     unless `--wait` names a bound.
   - **Programs** (`--json`/`--ndjson` or any pipe) block silently, bounded by a
     wait budget (`RQ_WAIT_BUDGET_MS`, default 1 min; `0` = non-blocking) since

@@ -7349,6 +7349,36 @@ fn across_checkouts_ctrl_c_at_a_terminal_prints_what_is_known() {
 }
 
 #[test]
+fn ctrl_c_ends_a_search_stuck_in_one_statement() {
+    let (_other, here, db) = complete_here_partial_elsewhere("all-tty-stuck");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+
+    let patient = [("RQ_INDEXER_STALL_MS", "600000")];
+    let args = ["-a", "widget"];
+    let mut signalled = None;
+    let (code, out, err) = rq_at_terminal(&db, &here, &args, &patient, "indexing", |rq| {
+        // from now on, a read of any symbol never ends
+        conn.execute_batch(
+            "ALTER TABLE symbols RENAME TO real_symbols;
+             CREATE VIEW symbols AS SELECT real_symbols.* FROM (
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+                 SELECT i FROM n WHERE i < 0
+             ) CROSS JOIN real_symbols;",
+        )
+        .unwrap();
+        // past the poll in flight, so the next one is stuck
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        // SAFETY: SIGINT to our own child, not yet waited on.
+        unsafe { libc::kill(rq.id() as libc::pid_t, libc::SIGINT) };
+        signalled = Some(std::time::Instant::now());
+    });
+    let took = signalled.expect("rq was signalled").elapsed();
+    assert_eq!(code, None, "ended by the signal: {out}{err}");
+    // the helper kills a child that never leaves, at 60 s
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+#[test]
 fn an_index_blocked_by_another_writer_says_so_and_gives_up_after_one_wait() {
     let (dir, db) = scratch("index-blocked");
     fs::write(dir.join("a.rb"), "class Alpha\nend\n").unwrap();
