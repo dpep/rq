@@ -959,6 +959,38 @@ fn an_edit_that_keeps_the_mtime_is_read_once_its_content_is_seen() {
     }
 }
 
+/// Searching again for an edited file rereads the index, not the live scan.
+#[test]
+fn show_keeps_a_live_match_when_an_indexed_one_is_searched_for_again() {
+    let (dir, db) = scratch("show-live-again");
+    let (repo, loose) = (dir.join("repo"), dir.join("loose"));
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&loose).unwrap();
+    let settle = |class: &str| format!("class {class}\n  def settle\n    :{class}\n  end\nend\n");
+    let indexed = repo.join("cart.rb");
+    fs::write(&indexed, settle("Cart")).unwrap();
+    git_init_commit(&repo);
+    rq(&db, &repo, &["--index"]);
+    fs::write(loose.join("order.rb"), settle("Order")).unwrap();
+
+    // under its old mtime, so only reading the body tells it moved
+    let mtime = fs::metadata(&indexed).unwrap().modified().unwrap();
+    fs::write(&indexed, format!("# a\n# b\n{}", settle("Cart"))).unwrap();
+    let file = fs::File::options().write(true).open(&indexed).unwrap();
+    file.set_modified(mtime).unwrap();
+
+    let (code, out, err) = rq_full(&db, &loose, &["--show", "settle", "-J"], &NO_CHILD, None);
+    assert_eq!(code, 0, "{err}");
+    let mut rows: Vec<_> = out.lines().map(json).collect();
+    rows.sort_by_key(|r| r["file"].to_string());
+    let read: Vec<_> = (rows.iter())
+        .map(|r| (r["source"].as_str().unwrap(), r["line"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(read, [("index", 4), ("live", 2)], "{out}");
+    assert!(rows.iter().all(|r| r["total"] == 2), "{out}");
+    assert!(rows[0]["body"].as_str().unwrap().contains(":Cart"), "{out}");
+}
+
 #[test]
 fn show_does_not_search_again_for_each_file_no_pass_reads() {
     let (dir, db) = scratch("many-unfollowed");
