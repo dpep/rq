@@ -1344,8 +1344,8 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize, filter: &Filter) -> usiz
 /// A migration's or benchmark's stand-in for a product class isn't a reopening
 /// of it: folded, a PATH naming the migration would find nothing.
 ///
-/// One the `filter` keeps never folds into one it drops, which would take the
-/// match with it.
+/// Where the `filter` keeps any of them, the survivor is the best it keeps:
+/// dropping the best of all would take the match with it.
 fn collapse_declarations(hits: &mut Vec<Hit>, filter: &Filter) {
     // a class method and an instance method of one name are two definitions
     type Key<'a> = (
@@ -1354,7 +1354,6 @@ fn collapse_declarations(hits: &mut Vec<Hit>, filter: &Filter) {
         Option<&'a str>,
         &'a str,
         &'a str,
-        bool,
         bool,
         bool,
     );
@@ -1370,9 +1369,15 @@ fn collapse_declarations(hits: &mut Vec<Hit>, filter: &Filter) {
             hit.kind.as_str(),
             hit.singleton,
             supports(hit),
-            filter.keeps(hit),
         );
         match first.get(&key) {
+            Some(&at) if filter.keeps(hit) && !filter.keeps(&hits[at]) => {
+                folded[i] = std::mem::take(&mut folded[at]);
+                folded[i].insert(0, format!("{}:{}", hits[at].file, hits[at].line));
+                keep[at] = false;
+                keep.push(true);
+                first.insert(key, i);
+            }
             Some(&at) => {
                 folded[at].push(format!("{}:{}", hit.file, hit.line));
                 keep.push(false);

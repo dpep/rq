@@ -3299,11 +3299,25 @@ fn a_filter_keeps_a_match_by_whichever_declaration_it_holds() {
     rq(&db, &dir, &["--index"]);
     let row = |args: &[&str]| {
         let (_, out) = rq(&db, &dir, &[&["Cart", "-J"], args].concat());
-        (top_file(&out), json(first_line(&out))["total"].clone())
+        let row = json(first_line(&out));
+        assert_eq!(
+            (&row["total"], &row["declarations"]),
+            (&1.into(), &2.into()),
+            "{out}"
+        );
+        (
+            top_file(&out),
+            row["also_in"][0].as_str().unwrap().to_string(),
+        )
     };
-    assert_eq!(row(&[]), ("lib/cart.rb".into(), 1.into()));
-    assert_eq!(row(&["app"]), ("app/patch.rb".into(), 1.into()));
-    assert_eq!(row(&["lib"]), ("lib/cart.rb".into(), 1.into()));
+    let lib = ("lib/cart.rb".into(), "app/patch.rb:2".into());
+    assert_eq!(row(&[]), lib);
+    assert_eq!(row(&["lib"]), lib);
+    // the rest of the match is told of, wherever it is
+    assert_eq!(
+        row(&["app"]),
+        ("app/patch.rb".into(), "lib/cart.rb:2".into())
+    );
 }
 
 /// An edit to a file no window reaches is read in all the same when a filter
