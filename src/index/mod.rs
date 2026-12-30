@@ -1486,7 +1486,12 @@ fn parse_file(
     let plugin = lang::plugin_for_extension(ext)?;
     let rel = index_key(root, file)?;
     // before the read, as in [`refresh_files`]
-    let mtime = settled_mtime(&std::fs::metadata(file).ok()?);
+    let stat = std::fs::metadata(file).ok()?;
+    let emptied = just_emptied(&stat);
+    if emptied && versions.contains_key(&rel) {
+        return None;
+    }
+    let mtime = mtime_of(&stat).filter(|_| !emptied);
     let source = read_source(file).ok()?;
     // pre-filter: skip the expensive parse on files that can't hold the match
     if !needles.is_empty() && !needles.iter().any(|n| may_hold_name(&source, n)) {
@@ -2535,7 +2540,7 @@ pub(crate) fn refresh_files(
     let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
     let mut updated = Vec::new();
     for (i, rel, stat) in moved {
-        if stat.is_some() && reached.get(rel).is_none() {
+        if stat.is_some() && reached.get(rel).is_none() || stat.as_ref().is_some_and(just_emptied) {
             continue;
         }
         let path = root.join(rel);
@@ -2547,7 +2552,7 @@ pub(crate) fn refresh_files(
             }
             Err(_) => continue, // unreadable now — leave it, don't forget
         };
-        let mtime = stat.as_ref().and_then(settled_mtime);
+        let mtime = stat.as_ref().and_then(mtime_of);
         let hash = content_hash(&source);
         if store.file_unchanged(checkout.id, rel, &hash)? {
             // touched, not edited: remember the new mtime so the next check stats
@@ -2735,16 +2740,15 @@ fn file_mtime(path: &Path) -> Option<i64> {
     mtime_of(&std::fs::metadata(path).ok()?)
 }
 
-/// The mtime to store for what's read after this stat. A file rewritten in
-/// place is empty for a moment, and can keep that moment's mtime once it's
-/// whole; so an empty one written just now has none to store, and the next
-/// check reads it again.
-fn settled_mtime(meta: &std::fs::Metadata) -> Option<i64> {
+/// Whether a file is empty and was written a moment ago: likely one being
+/// rewritten in place, which can keep this mtime once it's whole. What the
+/// index has of it stands, so the next search finds it and looks again; new to
+/// the index, it's held without an mtime, which reads it again too.
+fn just_emptied(meta: &std::fs::Metadata) -> bool {
     const WRITING: i64 = 100_000_000; // ns
-    let mtime = mtime_of(meta)?;
     let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-    let settled = meta.len() > 0 || now.is_ok_and(|now| now.as_nanos() as i64 - mtime > WRITING);
-    settled.then_some(mtime)
+    let now = now.map_or(0, |now| now.as_nanos() as i64);
+    meta.len() == 0 && mtime_of(meta).is_some_and(|mtime| now - mtime < WRITING)
 }
 
 fn mtime_of(meta: &std::fs::Metadata) -> Option<i64> {

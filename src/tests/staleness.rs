@@ -176,8 +176,13 @@ fn a_file_read_as_it_was_being_rewritten_is_read_again() {
     assert_eq!(refresh(), Refresh::Updated, "indexed while empty");
 
     write("", 1);
-    assert_eq!(refresh(), Refresh::Updated);
-    write("class Alpha\nend\n", 1);
+    assert_eq!(refresh(), Refresh::Unchanged);
+    index::index_path(&mut store, &dir).unwrap();
+    let ctx = search::Context::default();
+    let held = search::search(&store, "Alpha", None, None, &ctx, 5).unwrap();
+    assert_eq!(held.hits.len(), 1, "what it held stands");
+    write("class Alpha\nend\n# more\n", 1);
+    let mut refresh = || index::refresh_file(&mut store, repo, &root, "a.rb").unwrap();
     assert_eq!(refresh(), Refresh::Updated, "refreshed while empty");
 }
 

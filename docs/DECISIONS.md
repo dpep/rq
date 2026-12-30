@@ -5431,10 +5431,11 @@ that something was written, but not a file the index no longer follows (ignored 
 now a symlink), nor an edit between the check and the read.
 
 *An mtime taken mid-write.* A file rewritten in place is empty for a moment, and on APFS
-can keep that moment's mtime once whole. So the stat comes before the read, and an empty
-file written in the last 100 ms is stored without an mtime and read again. A file written
-in several chunks can be caught partway the same way; that one isn't covered, since
-distrusting every fresh mtime made each edit read as not indexed yet.
+can keep that moment's mtime once whole, so the empty read passed for current until the
+next edit. The stat comes before the read, and a file empty and written in the last 100 ms
+isn't taken in: what the index holds stands, so the next search finds it and looks again. A
+file written in several chunks can be caught partway the same way; that isn't covered,
+since distrusting every fresh mtime made each edit read as not indexed yet.
 
 *What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
 `stat` for each file left out, up to 300: on discourse's `initialize` all of them took
