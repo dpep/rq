@@ -998,6 +998,37 @@ fn show_of_a_name_typed_with_a_capital_skips_the_lower_case_ones() {
     }
 }
 
+/// No pass can say what it would read under a directory it can't list, so an
+/// edit there is no proof a match is gone.
+#[test]
+fn an_edit_in_a_directory_that_cannot_be_listed_is_still_an_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, db) = scratch("unlisted");
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let src = "class Cart\n  def settle\n    1\n  end\nend\n";
+    fs::write(sub.join("cart.rb"), src).unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    fs::write(sub.join("cart.rb"), format!("# a\n{src}")).unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o311)).unwrap();
+    let list = rq_full(&db, &dir, &["settle", "-J"], &NO_CHILD, None);
+    let show = rq_full(&db, &dir, &["--show", "settle"], &NO_CHILD, None);
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        (list.0, top_file(&list.1)),
+        (0, "sub/cart.rb".into()),
+        "{}",
+        list.2
+    );
+    // listed, with no body from content the index hasn't read
+    assert_eq!(
+        (show.0, first_line(&show.1)),
+        (0, "sub/cart.rb:2  method settle · Cart")
+    );
+    assert!(show.2.contains("sub/cart.rb (changed"), "{}", show.2);
+}
+
 #[test]
 fn show_says_which_match_it_could_not_read() {
     use std::os::unix::fs::PermissionsExt;

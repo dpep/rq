@@ -5467,8 +5467,8 @@ file emptied on purpose still answers in the list for those 100 ms.
 *What is no answer.* A row whose file an index pass wouldn't hold as it is now: deleted, no
 longer a regular file (a directory, a symlink), or ignored and edited. It's left out in
 every mode, at the first look too, so the next match answers, or a miss does. A file that
-is ignored but unchanged still answers: what it says is on disk. One that can't be read
-stays in the list, since nothing is known of it.
+is ignored but unchanged still answers: what it says is on disk. One that can't be read,
+or sits in a directory that can't be listed, stays in the list, since nothing is known of it.
 
 *What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
 `stat` for each file left out, up to 300: on discourse's `initialize` all of them took

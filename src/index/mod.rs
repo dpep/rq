@@ -2544,7 +2544,8 @@ pub(crate) fn refresh_files(
             OnDisk::Absent | OnDisk::Unknown => {} // leave it, don't forget
         }
     }
-    let (reached, _) = walk_reaches(root, moved.iter().map(|(_, rel, _)| *rel));
+    let (reached, unwalked) = walk_reaches(root, moved.iter().map(|(_, rel, _)| *rel));
+    let unwalked = unwalked_keys(&unwalked, root);
 
     let mut updated = Vec::new();
     for (i, rel, mtime) in moved {
@@ -2566,7 +2567,10 @@ pub(crate) fn refresh_files(
             continue;
         }
         if reached.get(rel).is_none() {
-            outcomes[i] = Refresh::Missing;
+            // under a directory the walk couldn't list, nothing is known of it
+            if !under_any(&unwalked, rel) {
+                outcomes[i] = Refresh::Missing;
+            }
             continue;
         }
         let ext = path
