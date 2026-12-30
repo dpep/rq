@@ -1092,11 +1092,16 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     } else {
         let mut exists = HashMap::new();
         crate::search::left_out(&hits, &picks, |h| {
-            h.root.as_deref().is_some_and(|root| {
-                !*exists.entry((root, h.file.as_str())).or_insert_with(|| {
-                    let path = std::path::Path::new(root).join(&h.file);
-                    !matches!(path.try_exists(), Ok(false))
-                })
+            let Some(root) = h.root.as_deref() else {
+                return false;
+            };
+            let file = (root, h.file.as_str());
+            if exists.len() >= COUNTED_ON_DISK && !exists.contains_key(&file) {
+                return false;
+            }
+            !*exists.entry(file).or_insert_with(|| {
+                let path = std::path::Path::new(root).join(&h.file);
+                !matches!(path.try_exists(), Ok(false))
             })
         })
     };
@@ -1927,6 +1932,10 @@ fn install_interrupt_handler() {
         libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
     });
 }
+
+/// How many files `--show` looks for on disk to count what it left out: a stat
+/// each, which over the thousands holding an `initialize` is felt.
+const COUNTED_ON_DISK: usize = 300;
 
 /// What a search has checked its hits against the disk for.
 #[derive(Default)]

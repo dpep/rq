@@ -34,9 +34,9 @@ and aren't listed; see `git log` for those.
 - **`--show` checks every definition it prints against the file.** After an edit,
   rename or delete it could print the wrong lines, or a heading with nothing under
   it, when the first matches were in changed files, and asking again didn't help.
-- **`not_shown`, and the count on stderr, leave out files deleted since the index.** A
-  definition renamed in a file `--show` didn't print still counts until the index
-  reads that file.
+- **`not_shown`, and the count on stderr, leave out files deleted since the index**, up to
+  300 files of matches. A definition renamed in a file `--show` didn't print still counts
+  until the index reads that file.
 - **`--show` notices a new commit or branch.** When it printed source it exited without
   the check other searches make, so a caller that only used `--show` never got
   definitions added since the index. As elsewhere, the next search has them.
