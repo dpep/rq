@@ -219,6 +219,35 @@ the FTS path, with no answer changed):
 | D24, the name index as default | 1,304 (56.4%) | 1,750 (75.6%) | 2,000 (86.4%) |
 | D24 with `RQ_RECALL=fts` | 1,207 (52.2%) | 1,648 (71.2%) | 1,894 (81.8%) |
 
+### Current: 0.63.2
+
+`make recall ARGS=--anchored`, 2026-12-30. The README quotes these.
+
+| | queries | source #1 | top 10 | found |
+|---|---|---|---|---|
+| all | 6,815 | 5,158 (75.7%) | 6,144 (90.2%) | 6,579 (96.5%) |
+| ruby | 2,308 | 58.8% | 82.8% | 99.5% |
+| rust | 4,507 | 84.3% | 93.9% | 95.0% |
+
+| type | queries | source #1 | top 10 |
+|---|---|---|---|
+| `exact` (Rust) | 700 | 91.0% | 95.0% |
+| `case` (Rust) | 467 | 90.1% | 95.3% |
+| `qualified` (Rust) | 279 | 100.0% | 100.0% |
+| `abbr3` | 842 | 87.4% | 96.6% |
+| `abbr2` | 823 | 73.9% | 90.5% |
+| `first+last` | 809 | 59.8% | 78.5% |
+| `consonants` | 1,023 | 56.0% | 84.6% |
+| `typo` | 1,042 | 91.4% | 97.0% |
+| `glob` | 830 | 56.4% | 82.7% |
+
+| anchored set | sites | #1 plain | #1 with `--anchor` | top 10 plain | top 10 with `--anchor` |
+|---|---|---|---|---|---|
+| all | 1,585 | 830 (52.4%) | 1,470 (92.7%) | 1,499 (94.6%) | 1,581 (99.7%) |
+| Ruby calls | 446 | 204 (45.7%) | 349 (78.3%) | 431 (96.6%) | 442 (99.1%) |
+| JS/TS imports | 908 | 482 (53.1%) | 900 (99.1%) | 842 (92.7%) | 908 (100.0%) |
+| workspace packages | 231 | 144 (62.3%) | 221 (95.7%) | 226 (97.8%) | 231 (100.0%) |
+
 ### Rust baseline
 
 Rust entered the harness at 0.55.1 (`402b389`). Before this, Rust ranking had
