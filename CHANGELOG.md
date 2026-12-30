@@ -40,6 +40,8 @@ and aren't listed; see `git log` for those.
 - **`--show` notices a new commit or branch.** When it printed source it exited without
   the check other searches make, so a caller that only used `--show` never got
   definitions added since the index. As elsewhere, the next search has them.
+- **`--show OK` doesn't print methods named `ok`.** A name typed with a capital skips the
+  ones without, as it already did with `-l N` and in the count of what was left out.
 - **`--show -l 0` reads each file once.** 5,000 matches in one file took seconds.
 
 ## 0.63.0 — 2026-12-29

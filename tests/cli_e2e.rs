@@ -824,6 +824,33 @@ fn show_leaves_the_index_warmer_for_the_next_ask() {
 }
 
 #[test]
+fn show_of_a_name_typed_with_a_capital_skips_the_lower_case_ones() {
+    let (dir, db) = scratch("show-case");
+    let method = |class: &str| format!("class {class}\n  def ok\n    1\n  end\nend\n");
+    for (file, src) in [
+        ("http.rb", "module Http\n  OK = 200\nend\n".to_string()),
+        ("mail.rb", "module Mail\n  OK = 250\nend\n".to_string()),
+        ("reply.rb", method("Reply")),
+        ("receipt.rb", method("Receipt")),
+    ] {
+        fs::write(dir.join(file), src).unwrap();
+    }
+    git_init_commit(&dir);
+    for (query, want) in [("OK", &["OK", "OK"][..]), ("ok", &["OK", "OK", "ok", "ok"])] {
+        for limit in [&[][..], &["-l", "9"]] {
+            let (code, out) = rq(&db, &dir, &[&["--show", query, "-J"], limit].concat());
+            assert_eq!(code, 0, "{out}");
+            let rows: Vec<_> = out.lines().map(json).collect();
+            let mut names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+            names.sort_unstable();
+            assert_eq!(names, want, "{query} {limit:?}");
+            assert!(rows.iter().all(|r| r["body"].is_string()), "{out}");
+            assert!(rows[0].get("not_shown").is_none(), "{out}");
+        }
+    }
+}
+
+#[test]
 fn show_lists_good_matches_too_long_to_print() {
     let (dir, db) = scratch("show-long");
     for class in ["Cart", "Order"] {

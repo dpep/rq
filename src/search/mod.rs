@@ -846,15 +846,22 @@ fn exact(h: &Hit) -> bool {
 /// those that differ in case or separators when the query fits both alike.
 /// `Account` means the type, `account` the type or the method.
 fn namesakes<'a>(hits: &'a [Hit], top: &'a Hit) -> impl Iterator<Item = usize> + 'a {
-    let loose = exact(top) && !top.features.iter().any(|f| f.name == "case");
-    let same = move |h: &Hit| h.name == top.name || loose && exact(h);
+    let same = answers_as(top);
     (0..hits.len()).filter(move |&i| same(&hits[i]))
+}
+
+/// See [`namesakes`].
+fn answers_as(top: &Hit) -> impl Fn(&Hit) -> bool + '_ {
+    let loose = exact(top) && !top.features.iter().any(|f| f.name == "case");
+    move |h| h.name == top.name || loose && exact(h)
 }
 
 /// Which of `hits`, ranked, `--show` prints in full: the top one when it is
 /// clear, else it and every match it doesn't clearly beat, when all are exact,
-/// at most `most`, and short. Empty when neither holds, so one of several good
-/// matches is never printed as if it were the only one.
+/// at most `most`, and short. An exact match that isn't one of the top's
+/// [`namesakes`] is no rival: `OK` doesn't ask for `ok`. Empty when neither
+/// holds, so one of several good matches is never printed as if it were the
+/// only one.
 pub(crate) fn to_show(hits: &[Hit], most: usize) -> Vec<usize> {
     let Some(top) = hits.first() else {
         return Vec::new();
@@ -862,8 +869,10 @@ pub(crate) fn to_show(hits: &[Hit], most: usize) -> Vec<usize> {
     if top.confidence >= SHOW_CONFIDENCE {
         return vec![0];
     }
+    let namesake = answers_as(top);
+    let rival = |h: &Hit| (namesake(h) || !exact(h)) && !clearly_beats(top, h);
     let good: Vec<usize> = (0..hits.len())
-        .filter(|&i| i == 0 || !clearly_beats(top, &hits[i]))
+        .filter(|&i| i == 0 || rival(&hits[i]))
         .collect();
     let lines = |&i: &usize| hits[i].end_line.map_or(1, |end| end - hits[i].line + 1);
     let short = good.iter().map(lines).sum::<i64>() <= SHOW_LINES;
