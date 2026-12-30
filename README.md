@@ -8,12 +8,9 @@ In a Rails checkout:
 ```sh
 rq HashWithIndifferentAccess  # → activesupport/lib/active_support/hash_with_indifferent_access.rb
 rq hwia                       # → the same class: fuzzy and abbreviation-aware
-rq 'Hash*Access'              # → wildcards: `*` any run, `?` one char (quote them)
+rq 'Hash*Access'              # → wildcards work too (quote them)
 rq ActiveRecord::Base         # → the Base defined inside ActiveRecord
 rq Persistence#save           # → the save defined inside Persistence
-rq Migration.new              # → Migration's constructor (initialize, __init__, constructor)
-rq class Base                 # → only classes
-rq perform activejob          # → perform, only under the activejob/ directory
 ```
 
 It reads Ruby, Rust, Go, Python, TypeScript and JavaScript. There is nothing to
@@ -36,7 +33,6 @@ Or with Rust, a C compiler and `make`:
 
 ```sh
 cargo install reference-query   # the crate is reference-query; the binary is rq
-cargo install --path .          # from a checkout (or: make install)
 ```
 
 ## Everyday use
@@ -54,12 +50,9 @@ rq --symbols app/widget.rb    # outline a file's definitions
 rq Widget --explain           # why each result ranked where it did
 ```
 
-`-o` launches `RQ_OPEN`, else `$VISUAL`, else `$EDITOR`, else prints `path:line`.
-[docs/EDITORS.md](docs/EDITORS.md) covers setting one, the VS Code extension
-(Cmd-click Go to Definition), Neovim and an fzf picker.
-
-`rq --help` lists every flag. [docs/USAGE.md](docs/USAGE.md) explains them, along
-with how ranking and indexing work.
+`rq --help` lists every flag, and [docs/USAGE.md](docs/USAGE.md) explains them.
+[docs/EDITORS.md](docs/EDITORS.md) covers choosing the editor, the VS Code
+extension (Cmd-click Go to Definition), Neovim and an fzf picker.
 
 ## For agents and scripts
 
@@ -73,19 +66,18 @@ rq save --anchor app/models/widget.rb:12 --json  # rank as if asked from that li
 rq < names.txt                                   # one query per line, NDJSON answers
 ```
 
-`--anchor` is the biggest ranking win you can give rq: pass it whenever you know
-which file the question comes from. For a list of names, batch mode opens the
-index once instead of per query.
+Pass `--anchor` whenever you know which file the question comes from: it's the
+biggest ranking win you can give rq. For a list of names, pipe them in: rq then
+opens the index once instead of once per name.
 
 | Exit | Meaning |
 | --- | --- |
 | `0` | Found. Check `confidence`: a weak guess exits 0 too. |
 | `1` | Nothing by that name in the index. It may still exist: a new file isn't seen until it's `git add`ed. |
-| `2` | No answer yet, because the index is still being built. Ask again. |
-| `64` and up | An error; with `-j` or `-J`, stdout describes it as JSON. |
+| `2` | No answer yet: the index is still being built. Ask again. |
+| `64` and up | An error. With `-j` or `-J`, stdout describes it as JSON. |
 
-[docs/OUTPUT.md](docs/OUTPUT.md) is the reference: every field, miss, error and
-batch rule.
+[docs/OUTPUT.md](docs/OUTPUT.md) is the full reference.
 
 **Claude Code.** rq ships with a skill, so Claude reaches for it instead of
 grepping the tree:
@@ -108,16 +100,18 @@ grepping the tree:
 | `rq -a usr` over 28 repos, 211k definitions | 105 ms |
 | `rq --index` on rails, from nothing | 0.34 s |
 
-Time your own tree with `make bench REPO=/path/to/repo`.
+**Accurate.** Measured with 0.63.2 on pinned checkouts of real projects, including
+rails, tokio and next.js. The 76% is a stress test: four in five of those queries are
+abbreviations, typos or wildcards, such as `teflli` for `test_float_limits`.
 
-**Accurate.** Measured with 0.63.2 on pinned checkouts of real projects
-([docs/RECALL.md](docs/RECALL.md)):
-
-| | ranked first | in the top 10 |
+| What rq was asked | Ranked first | In the top 10 |
 |---|---|---|
-| 6,815 queries: names, abbreviations, typos, wildcards | 76% | 90% |
-| 1,585 call sites and imports, bare name only | 52% | 95% |
-| the same, with `--anchor` | 93% | 99.7% |
+| A symbol's full name (700 queries, Rust only) | 91% | 95% |
+| Everything in the stress test (6,815 queries) | 76% | 90% |
+| A name from a real call or import, most with several definitions (1,585) | 52% | 95% |
+| The same, with `--anchor` | 93% | 99.7% |
+
+[docs/RECALL.md](docs/RECALL.md) has the method and the breakdown by query type.
 
 Ruby is parsed by [prism](https://github.com/ruby/prism), the rest by
 [Tree-sitter](https://tree-sitter.github.io/).
@@ -127,7 +121,7 @@ Ruby is parsed by [prism](https://github.com/ruby/prism), the rest by
 - **Find behaviour.** rq finds *names*. If you know what the code does but not
   what it's called, use text search (`rg`).
 - **Trace code.** It indexes definitions only: no call graphs, references, type
-  inference, inheritance or LSP features.
+  inference or inheritance.
 - **List everything.** Fewer, better, ranked results are the goal, not
   completeness.
 
@@ -140,12 +134,10 @@ Using rq:
 - [docs/EDITORS.md](docs/EDITORS.md) — opening results, VS Code, Neovim, fzf
 - [CHANGELOG.md](CHANGELOG.md) — what changed in each release
 
-Working on rq:
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the design
-- [docs/DECISIONS.md](docs/DECISIONS.md) — what was tried, adopted and rejected, with the numbers
-- [docs/RECALL.md](docs/RECALL.md) — how ranking is measured
-- [docs/ROADMAP.md](docs/ROADMAP.md) — what shipped, what's next, and non-goals
+Working on rq: [ARCHITECTURE](docs/ARCHITECTURE.md) (the design),
+[DECISIONS](docs/DECISIONS.md) (what was tried, adopted and rejected, with the
+numbers), [RECALL](docs/RECALL.md) (how ranking is measured) and
+[ROADMAP](docs/ROADMAP.md) (what's next, and non-goals).
 
 ## License
 

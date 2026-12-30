@@ -55,8 +55,8 @@ definitions inside that scope.
 
 - `.` and `#` both mean "inside", not class vs instance: `Topic.recover!` can
   answer an instance method. `singleton` in the JSON tells them apart.
-- `Foo.new` answers the class's own constructor; when the class inherits one, the
-  class itself answers. Another class's constructor (a nested
+- `Foo.new` answers the class's own constructor (`initialize`, `__init__`,
+  `constructor`); when the class inherits one, the class itself answers. Another class's constructor (a nested
   `Dev::Foo#initialize`) answers only when no class outside tests is named `Foo`
   in full.
 - A package or module scope is read off the file's path, so `hugolib.HugoSites`,
@@ -107,10 +107,9 @@ reopened in other files, a property's getter and setter, a type's `impl From`
 blocks) is one match: its best declaration prints, and stderr counts the rest. A
 top-level class reopened in several files is a match in each.
 
-What prints is always from the content rq ranked. A match in a file it can't
-read, or one that changed and that rq can't index again, isn't printed: stderr
-names the file and says why. Other exact matches are counted on stderr, with why
-each was left out.
+What prints is always the content rq ranked. rq skips a match in a file it can't
+read, or in one that changed and can't be indexed again; stderr names the file and
+says why. stderr also counts the other exact matches, with why each was left out.
 
 [OUTPUT.md](OUTPUT.md#--show) has the JSON shape.
 
@@ -190,10 +189,9 @@ gives them:
   packages), the definition that import resolves to ranks first, through re-exports
   and barrels. TypeScript and JavaScript only for now.
 
-Asked from inside a test or example app (`examples/blog/`), that app's own
-definitions aren't held back as test or example code, though a private one only
-where its language lets the anchor call it (its own file in TS/JS, its directory
-elsewhere).
+From inside a test or example app (`examples/blog/`), that app's own definitions
+aren't held back as test or example code. A private one is spared only where its
+language lets the anchor call it: its own file in TS/JS, its directory elsewhere.
 
 ```sh
 $ rq 'valid?' -l 2
@@ -215,87 +213,107 @@ inheritance, so an inherited method gets no credit from the enclosing class.
 
 ### Staying current
 
-You rarely run `rq --index` by hand. The first query in a git repo warms the
-index, files you're changing on this branch first, and once your answer prints a
-detached, low-priority process finishes the sweep in the background. After that
-the index heals itself as you search, re-reading edited files and reconciling
-tracked files added and removed.
+You rarely run `rq --index` by hand:
 
-It indexes what git tracks: a brand-new file is found once it's `git add`ed, or
-after `rq --index`, which walks the disk. An upgrade that changes what rq extracts
-re-reads the affected files on the next search; until then `--status` shows the
-checkout `warming`.
+- **The first query** in a git repo starts the index, with the files you're changing
+  on this branch first. Once your answer prints, a detached, low-priority process
+  finishes the rest in the background.
+- **Later searches** keep it current. They re-read edited files, and pick up tracked
+  files added and removed.
+- **A brand-new file** is found once it's `git add`ed, because rq indexes what git
+  tracks. `rq --index` finds it sooner: it walks the disk.
+- **An rq upgrade** that changes what rq extracts re-reads the affected files on the
+  next search. Until then `--status` shows the checkout as `warming`.
 
-Indexing parses on one thread per core. `RQ_JOBS=N` sets the count (a value that
-isn't one warns and keeps the default, and over 4 per core is capped).
+Indexing parses on one thread per core. `RQ_JOBS=N` sets the count, capped at 4 per
+core. A value that isn't a count warns and keeps the default.
 
 ### Waiting on the index
 
-In a **cold** repo the first query indexes until it can answer, rather than report
-a false miss. It's a one-time cost. On a terminal, a progress line appears if that
-takes longer than half a second, and the search waits until answered; Ctrl-C stops
-it, printing any matches so far. Elsewhere it waits up to a minute.
+In a **cold** repo, one with no finished index, the first query indexes until it can
+answer rather than report a false miss. You pay that once.
 
-`--wait <dur>` caps how long a query may wait, at a terminal too: `50ms`, `2s`,
-`1m`, or bare seconds. The cap covers waiting for another rq that is writing to the
-index as well as for indexing. It overrides `RQ_WAIT_BUDGET_MS` for that call.
+| | How long a search waits |
+| --- | --- |
+| On a terminal | Until it's answered. A progress line appears after half a second, and Ctrl-C stops the wait, printing any matches so far. |
+| Elsewhere | Up to a minute, or `RQ_WAIT_BUDGET_MS`. |
+| With `--wait <dur>` | Up to that long, on a terminal too: `50ms`, `2s`, `1m`, or bare seconds. It overrides `RQ_WAIT_BUDGET_MS`. |
+| With `--no-wait` (or `--wait 0`) | Not at all. It answers from what's already indexed. |
 
-`--no-wait` (the same as `--wait 0`) answers from whatever's already indexed — say,
-right after a branch switch on a huge repo. A miss reports `warming` (exit 2) so
-you can retry, and so does a match the rest of the index could still beat, with
-what it found as [`provisional`](OUTPUT.md#misses). Warming continues in a detached
-background process. On a repo with no index yet it answers from a quick
-[live scan](#outside-a-git-repo), and misses only what that scan can't reach. On a
-small or fully indexed repo it answers the same as without the flag.
+The `--wait` cap covers indexing, and waiting for another rq that is writing to the
+index.
+
+`--no-wait` suits a moment like a branch switch on a huge repo. What it answers
+depends on the index:
+
+- **Small or fully indexed repo:** the same as without the flag.
+- **Partial index:** a miss reports `warming` (exit 2), so you can retry. So does a
+  match that the rest of the index could still beat, with what it found as
+  [`provisional`](OUTPUT.md#misses). A detached background process keeps indexing.
+- **No index yet:** a quick [live scan](#outside-a-git-repo) answers, and misses only
+  what that scan can't reach.
 
 ### Outside a git repo
 
-A non-git directory isn't warmed on a stray query. rq live-scans it instead, so it
-still answers at zero coverage; `rq --index <dir>` tracks it like any repo, under a
-`local:<path>` identity. From an untracked directory rq searches every indexed repo
-as well, and the directory's own definitions rank first.
+A stray query doesn't index a directory outside git. rq scans the files on disk
+instead (a **live scan**), so it still answers with nothing indexed.
 
-A scan that ran out of time before finding a match can't call it absent: it answers
-`warming` (exit 2), with a `hint` to `rq --index` the directory. A live answer is
-marked `"source": "live"` in JSON (text output doesn't mark it), `-v` notes the
-files it scanned and how long it took, and `--usage` counts these answers apart.
+- From an untracked directory, rq searches every indexed repo as well. The
+  directory's own definitions rank first.
+- If a scan runs out of time before it finds a match, it can't call the name absent.
+  It answers `warming` (exit 2), with a `hint` to `rq --index` the directory.
+- `rq --index <dir>` tracks the directory like any repo, under a `local:<path>`
+  identity.
+
+JSON marks a live answer `"source": "live"`; text output doesn't mark it. `-v` notes
+the files scanned and how long that took, and `--usage` counts these answers apart.
 
 ### Minified files
 
-A minified source — 16 KB or more, lines averaging over 200 bytes and over 10
-names each outside string and number literals — is held without definitions instead
-of parsed: its names are one-letter locals. A file whose long lines are strings or
-data (a JSON object, a byte array, an inlined image) is parsed as usual.
+rq doesn't parse a minified source, since its names are one-letter locals. The index
+holds the file without definitions. A source counts as minified when all of these
+are true:
+
+- It is 16 KB or more.
+- Its lines average over 200 bytes.
+- Its lines average over 10 names each, outside string and number literals.
+
+A file whose long lines are strings or data (a JSON object, a byte array, an inlined
+image) is parsed as usual.
 
 ### Repos, worktrees and clones
 
-A repo is identified by its git remote (`github.com/org/repo`), falling back to
-`local:/absolute/path`. Worktrees and clones of one remote share that identity and
-store each file's content once, but each answers from its own files.
+A repo is identified by its git remote (`github.com/org/repo`), or by
+`local:/absolute/path` without one. Worktrees and clones of one remote share that
+identity and store each file's content once, but each answers from its own files.
 
-`rq --status` lists each checkout and how much of it is indexed. A checkout deleted
-from disk is forgotten, and doesn't appear.
+`rq --status` lists each checkout and how much of it is indexed. rq forgets a
+checkout that was deleted from disk, so it doesn't appear.
 
-`rq --drop` inside a checkout drops that checkout; `rq --drop IDENTITY` drops the
-repo with every checkout of it. A dropped checkout is gone from `--status` until a
-query or `--index` starts rebuilding it, and then reads `warming`. While another rq
-is indexing the checkout, `--drop` leaves it untouched and exits 75.
+`rq --drop` inside a checkout drops that checkout. `rq --drop IDENTITY` drops the
+repo with every checkout of it.
+
+- A dropped checkout is gone from `--status` until a query or `--index` starts
+  rebuilding it. Then it reads `warming`.
+- While another rq is indexing the checkout, `--drop` leaves it untouched and exits 75.
 
 ### Where it lives
 
-The index is one SQLite file for all repos, at `$RQ_DB` (default
-`~/.local/share/rq/rq.db`; an empty `RQ_DB` means the default). `RQ_DB` must be an
-absolute path to a file: a relative one would resolve against each command's working
-directory and split the index, so rq refuses it with a usage error (exit 64), as it
-does a directory, or a default path under an unset or relative `HOME`.
+The index is one SQLite file for all repos, at `$RQ_DB`. The default, also used when
+`RQ_DB` is empty, is `~/.local/share/rq/rq.db`.
 
-After indexing, rq hands free pages back to the disk on its own once they're worth
-it. `rq --storage` shows the file's size and what that cleanup last did; you never
-need to run anything.
+`RQ_DB` must be an absolute path to a file. A relative path would resolve against
+each command's working directory and split the index, so rq refuses it with a usage
+error (exit 64). It also refuses a directory, and a default path under an unset or
+relative `HOME`.
 
-An index that's damaged, or whose upgrade fails, is not an error: rq moves it aside,
-says where on stderr, and rebuilds it. An older rq that finds a newer rq's index
-keeps a separate one beside it. `rq --status` lists both kinds of file; either is
+**Size.** You never need to clean up. After indexing, rq hands free pages back to the
+disk once they're worth it. `rq --storage` shows the file's size and what that cleanup
+last did.
+
+**Recovery.** A damaged index, or one whose upgrade fails, is not an error: rq moves it
+aside, says where on stderr, and rebuilds it. An older rq that finds a newer rq's index
+keeps a separate one beside it. `rq --status` lists both kinds of file, and either is
 safe to delete.
 
 ## Usage counts

@@ -144,7 +144,7 @@ each means one thing:
   line 3? `rq 'valid?' --anchor app/models/widget.rb:3 --json`. rq then prefers
   the definition in the enclosing class/module, then the same file and nearby
   directories; a trailing `:COL` is fine. On real call sites in rails and
-  discourse it put the resolved definition first 79% of the time, against 48%
+  discourse it put the resolved definition first 78% of the time, against 46%
   without. It only reorders, so pass it whenever you know the file. It can't see
   inherited methods, and a call on another object (`other.save`) is better asked
   as `rq Other#save`.
@@ -249,10 +249,10 @@ brew install dpep/tools/rq      # macOS/Homebrew (builds from source; needs Rust
 No Homebrew? Build from source (needs Rust, a C compiler and `make`):
 
 ```sh
-cargo install --git https://github.com/dpep/rq
+cargo install reference-query   # the crate is reference-query; the binary is rq
 ```
 
-To update: `brew upgrade dpep/tools/rq` (or re-run the `cargo install --git …`
+To update: `brew upgrade dpep/tools/rq` (or re-run the `cargo install`
 line). Source and issues:
 <https://github.com/dpep/rq>.
 

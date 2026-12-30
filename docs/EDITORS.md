@@ -1,9 +1,9 @@
 # Editor integration
 
-rq is editor-independent: every result is a `path:line`, so any editor can
-jump to it. That's the whole contract. No daemon, no socket — just a CLI call.
-Everything below is a thin wrapper around it. A wrapper of your own can name
-itself with `RQ_CALLER=<name>`, so `rq --usage` counts its calls apart.
+Every rq result is a `path:line`, so any editor can jump to it. That's the whole
+contract: no daemon, no socket, just a CLI call. Everything below is a thin
+wrapper around it. A wrapper of your own can name itself with `RQ_CALLER=<name>`,
+so `rq --usage` counts its calls apart.
 
 ## Open from the command line
 
@@ -45,10 +45,13 @@ nearby directories, first. It reorders and never filters.
 rq-open WidgetProcessor
 ```
 
-It uses `fzf` to pick when available (auto-selecting a lone match), opens in VS
-Code (`code --goto`) or `$EDITOR`. Drop it on your `PATH`, or wire a shell
-function / key binding to it. It's ~30 lines around `rq` — copy and adapt
-freely.
+It picks with `fzf` when available (a lone match is selected for you), else takes
+the top result. It opens the pick with `$VISUAL`, else `$EDITOR`: at the line in
+the vi/vim family, VS Code and Cursor, and just the file in any other editor. With
+neither set, it prints the location.
+
+Put it on your `PATH`, or bind a shell function or key to it. It's a short script
+around `rq`: copy and adapt it freely.
 
 ## VS Code
 
@@ -84,16 +87,18 @@ A lowercase receiver is a variable whose class the extension can't know, so it
 is dropped; a constant or a `::` path scopes the query, and the bare name is the
 fallback for an inherited or mixed-in method. `--lang` is set from the file's
 language (TypeScript and JavaScript together), and `--anchor` from the click, so
-a bare `save` inside `Widget` prefers `Widget#save`. Only exact, case-sensitive names are kept — rq's fuzzy neighbours are right
-for a search box, wrong for a jump.
-When one match remains or rq's top confidence is ≥ 0.8, the click jumps straight
-there; otherwise up to five candidates show as a peek list.
+a bare `save` inside `Widget` prefers `Widget#save`.
+
+Only exact, case-sensitive names are kept: rq's fuzzy neighbours are right for a
+search box, wrong for a jump. When one match remains or rq's top confidence is
+≥ 0.8, the click jumps straight there; otherwise up to five candidates show as a
+peek list.
 
 rq runs in the file's repo root (the nearest `.git` ancestor, as rq itself
-resolves it), falling back to the workspace folder outside git, as
-`RQ_CALLER=vscode`, with `--wait 2s` and a 5 s kill: a cold repo answers with what's indexed and keeps
-warming in the background, and a `warming` miss shows a status-bar note rather
-than an error. A request VS Code cancels kills its rq process.
+resolves it), or in the workspace folder outside git. It runs as
+`RQ_CALLER=vscode`, with `--wait 2s` and a 5 s kill. A cold repo answers with what's
+indexed and keeps warming in the background; a `warming` miss shows a status-bar
+note rather than an error. A request VS Code cancels kills its rq process.
 
 **Settings.**
 
@@ -106,12 +111,13 @@ than an error. A request VS Code cancels kills its rq process.
 
 **Living with language servers.** VS Code merges every definition provider's
 answers, and rq's ranges (the whole definition) never match a language server's
-(the name), so where both answer, every definition appears twice and a click
-opens a peek list instead of jumping. So by default rq asks the other providers
-first and answers only when they find nothing: a precise server (rust-analyzer,
-gopls, Pylance, TypeScript, Ruby LSP, trekr) keeps its answer, and rq fills the
-gaps — Ruby metaprogramming (`delegate`, `has_many`, `scope`), a file the server
-hasn't loaded, untyped code. The cost is waiting on the server first. Set
+(the name). Where both answer, every definition would appear twice, and a click
+would open a peek list instead of jumping.
+
+So by default rq asks the other providers first and answers only when they find
+nothing. A precise server (rust-analyzer, gopls, Pylance, TypeScript, Ruby LSP,
+trekr) keeps its answer, and rq fills the gaps: Ruby metaprogramming (`delegate`,
+`has_many`, `scope`), a file the server hasn't loaded, untyped code. The cost is waiting on the server first. Set
 `rq.mode` to `always` to have rq answer every time. Cmd-T works the same way:
 `rq.workspaceSymbols: dedupe` adds only the symbols no server returned.
 

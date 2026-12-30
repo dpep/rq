@@ -108,15 +108,17 @@ one indexes it.
 **`warming` comes mostly with `--no-wait` or a short `--wait`**, since otherwise a
 cold repo blocks until it can answer. It carries:
 
-- `warming`, as on a result, for how far the checkout holding the answer back got.
-  Under `-a` that is possibly another one being indexed, which its `hint` names.
+- `warming`, as on a result: how far indexing got in the checkout holding the answer
+  back. Under `-a` that may be another checkout being indexed, which its `hint` names.
 - `provisional`, the matches so far, when something matched but a file not read yet
   could hold a better match.
 
-Two other cases answer it. Right after an edit, a search can answer `warming` while
-rq reads the change; on a complete checkout its `read` equals `of`. Outside git, so
-does a live scan that ran out of time: `read` is the files it parsed, and `hint`
-names `rq --index`.
+Two other cases answer `warming`:
+
+- **Right after an edit**, while rq reads the change. On a complete checkout its `read`
+  equals `of`.
+- **Outside git**, when a live scan ran out of time. `read` is the files it parsed, and
+  `hint` names `rq --index`.
 
 **`--symbols`** answers `{"status": "no_match"}` for a file with no definitions, plus
 `"reason": "minified"` when the file is [minified](USAGE.md#minified-files).
@@ -128,27 +130,37 @@ A result from an incomplete checkout carries `warming`:
 | Field | Meaning |
 | --- | --- |
 | `read` | Files the index holds. |
-| `of` | Files the tree spans: what git tracks, less a sparse checkout's files outside its cone, plus anything else the index holds. Omitted outside git, where nothing counts the tree; `confidence` is then 0. |
+| `of` | Files the tree spans. Omitted outside git, where nothing counts the tree. |
 | `interrupted` | Whether nothing is indexing it. |
-| `phase` | What a live pass is doing: `reading`, or `finishing` (rebuilding the name index and reading commit times, when `read` stands still for a while). Omitted when no pass reports one, such as an older rq's. |
-| `phase_secs` | For how many whole seconds. Omitted with `phase`. |
+| `phase` | What a live pass is doing: `reading` or `finishing`. Omitted when no pass reports one, such as an older rq's. |
+| `phase_secs` | How many whole seconds it has been in that phase. Omitted with `phase`. |
 | `hint` | What to run. |
 
-A better match may be in a file not read yet, so `confidence` is scaled by
-`read / of` — on every result from that checkout, `live` ones too, so they compare.
+- **`of`** counts what git tracks, less a sparse checkout's files outside its cone,
+  plus anything else the index holds.
+- **`finishing`** means rebuilding the name index and reading commit times. `read`
+  stands still for a while; the pass isn't stuck.
+- **`confidence`** is scaled by `read / of`, because a better match may be in a file not
+  read yet. That applies to every result from the checkout, `live` ones too, so they
+  compare. Without `of`, it is 0.
 
-A match answers only when no file left to read could beat it on its name: an exact
-match in the capitals you typed, or any exact or prefix match once every file
-containing the name has been read. It still carries `warming`, since another
-definition of the name may not be indexed yet.
+**When a partial index answers.** A match answers only when no file left to read could
+beat it on its name. That is either:
 
-Under `-a`, "left to read" means by a retry:
+- an exact match in the capitals you typed, or
+- any exact or prefix match, once every file containing the name has been read.
+
+It still carries `warming`, since another definition of the name may not be indexed
+yet. Any other match comes back as [`provisional`](#misses), in a `warming` miss.
+
+**Under `-a`**, what counts is whether a retry would read more:
 
 - **A checkout nothing is indexing** answers from what it holds, with
   `warming.interrupted` and the `rq --index <root>` that would finish it.
-- **One another process is indexing** holds back any match but an exact one in your
-  capitals — even one from a complete checkout — and the search waits on it, until
-  that process has written nothing for 5 seconds.
+- **A checkout another process is indexing** makes the search wait. Until it's done, it
+  holds back every match but an exact one in your capitals, even a match from a
+  complete checkout. The search stops waiting once that process has written nothing for
+  5 seconds.
 
 ## Errors
 
@@ -239,9 +251,8 @@ its own `root`.
 
 `files_added` and `symbols_added` are what this run parsed, beside the checkout's
 totals (`files`, `symbols`), `repo` and `root`. `scope` is `full`, or `subtree` with
-`--path`. A file whose content a sibling checkout
-already stored isn't parsed again and counts in neither, so a new worktree often adds
-nothing.
+`--path`. A file whose content a sibling checkout already stored isn't parsed again and
+counts in neither, so a new worktree often adds nothing.
 
 ### `--drop`
 

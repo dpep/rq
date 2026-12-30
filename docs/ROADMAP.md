@@ -165,9 +165,10 @@ signal slots into the scorer without threading new parameters.
 - [x] integration guide — docs/EDITORS.md (VS Code, Neovim, shell)
 - [x] VS Code extension — `editors/vscode/`: Go to Definition / Peek (the word
       under the cursor plus its receiver become a scoped rq query, exact names
-      only), Cmd-T workspace symbols, an `rq.search` picker. Ruby-only by default
-      so it doesn't double up with precise language servers; a local `.vsix`,
-      not on the Marketplace
+      only), Cmd-T workspace symbols, an `rq.search` picker. Covers every rq
+      language, and by default answers only where no other provider does, so it
+      doesn't double up with precise language servers; a local `.vsix`, not on
+      the Marketplace
 
 ## Later — more languages
 
@@ -177,7 +178,7 @@ self-contained; the only shared change a language may need is extending the
 model, not leaking a language into `index`/`search`/scoring.
 
 - [x] `--profile` — per-phase search timing to stderr (JSON alongside
-      `--json`), free when off. `examples/bench.rs` measures whether a search
+      `--json`), free when off. `make bench` measures whether a search
       is fast; this says which phase to look at
 - [x] Ruby metaprogramming recall — `attr`/`attr_accessor`/`attr_reader`/
       `attr_writer`, `define_method`, the `alias` keyword and `alias_method`,
@@ -193,7 +194,7 @@ model, not leaking a language into `index`/`search`/scoring.
 - [x] Python — `lang/python/` (`class`, `def` free/method, decorator-aware,
       module/class-level `UPPER_SNAKE =`→constant)
 - [x] TypeScript / JavaScript — `lang/typescript/` (`class`, `interface`→trait,
-      `type`→struct, `enum`, `namespace`→module, `function` and `const f = () =>`,
+      `type`→type, `enum`, `namespace`→module, `function` and `const f = () =>`,
       class/interface members→method, module-level `const` and `static
       readonly`→constant). Two tags off one grammar family, so
       `-x ts` and `-x js` each mean what they say; `.tsx`/`.jsx` parse as JSX
@@ -205,7 +206,8 @@ model, not leaking a language into `index`/`search`/scoring.
   each result carries a `signature` (the definition's source line)
 - path filters — trailing positionals (rg-style `rq query dir…`) or `-p/--path`
 - `-k/--kind` — restrict to kind: class/module/method/function/struct/enum/trait/
-  constant (`interface`=trait, `type`=struct, `const`=constant,
+  constant/type/macro/variant/field (`interface`=trait, `const`=constant,
+  `type`=any named type, structs included,
   `method`/`function`/`fn`/`func`/`def` all mean a method or a function)
 - `-x/--lang` — restrict to language: ruby/rust/go/python/typescript/javascript
   (prefix-matched; `r`=ruby+rust; aliases rb/rs/golang/ts/tsx/js/jsx)
