@@ -65,6 +65,11 @@ impl<'a> Fresh<'a> {
         self.on_disk.drop_gone(found);
     }
 
+    /// Whether `hit` isn't known to be in a file that's gone.
+    pub(super) fn stands(&self, hit: &crate::search::Hit) -> bool {
+        self.on_disk.stands(hit)
+    }
+
     /// Which of `hits` `--show` prints, by index: none, and the list prints.
     pub(super) fn picks(&self, args: &SearchArgs, hits: &[crate::search::Hit]) -> Vec<usize> {
         pick_shown(args, hits, |h| self.on_disk.printable(h))
@@ -190,23 +195,15 @@ impl<'a> Fresh<'a> {
 struct OnDisk {
     /// The files read, by checkout root and path in it.
     checked: HashSet<(String, String)>,
-    /// Those of them deleted since the index read them.
+    /// Those of them the index would no longer hold: deleted, say.
     gone: HashSet<(String, String)>,
     /// Those `--show` would print from and can't, and why.
     unprintable: HashMap<(String, String), &'static str>,
     /// How often each held other content than the index's rows for it.
     outdated: HashMap<(String, String), u8>,
-    /// Those that changed and that no pass reads now, so asking again is no use.
-    unfollowed: HashSet<(String, String)>,
     /// Another writer holds the index: nothing more is refreshed, rather than
     /// wait for it file after file.
     blocked: bool,
-}
-
-/// Whether `file` is gone from a checkout that's there.
-fn deleted(root: &str, file: &str) -> bool {
-    let root = std::path::Path::new(root);
-    matches!(root.join(file).try_exists(), Ok(false)) && root.is_dir()
 }
 
 /// What reading the bodies of the matches picked came to.
@@ -232,6 +229,10 @@ impl OnDisk {
         Self::key(hit).is_none_or(|key| self.checked.contains(&key))
     }
 
+    fn stands(&self, hit: &crate::search::Hit) -> bool {
+        Self::key(hit).is_none_or(|key| !self.gone.contains(&key))
+    }
+
     /// Whether `--show` may yet print from `hit`'s file.
     fn printable(&self, hit: &crate::search::Hit) -> bool {
         Self::key(hit).is_none_or(|key| !self.unprintable.contains_key(&key))
@@ -239,7 +240,7 @@ impl OnDisk {
 
     /// Revalidate the files behind `hits` against disk — each in the checkout
     /// it was read from, and once — refreshing any that changed, and noting
-    /// any deleted since. Returns true if any changed or went, so the caller
+    /// any gone since. Returns true if any changed or went, so the caller
     /// searches again: the gates may have dropped what a hit now gone outranked.
     fn revalidate<'a>(
         &mut self,
@@ -254,7 +255,7 @@ impl OnDisk {
             }
             if !self.blocked {
                 by_root.entry(root).or_default().push(file);
-            } else if deleted(&root, &file) {
+            } else if crate::index::file_gone(std::path::Path::new(&root), &file) {
                 self.gone.insert((root, file));
                 changed = true;
             }
@@ -279,9 +280,6 @@ impl OnDisk {
                     crate::index::Refresh::Missing => {
                         changed = true;
                         self.gone.insert((root.clone(), file));
-                    }
-                    crate::index::Refresh::Unfollowed => {
-                        self.unfollowed.insert((root.clone(), file));
                     }
                     crate::index::Refresh::Unchanged => {}
                 }
@@ -315,8 +313,7 @@ impl OnDisk {
                 NoText::Changed => {
                     let tries = self.outdated.entry(file.clone()).or_default();
                     *tries += 1;
-                    if *tries < OUTDATED_TRIES && !self.blocked && !self.unfollowed.contains(&file)
-                    {
+                    if *tries < OUTDATED_TRIES && !self.blocked {
                         self.checked.remove(&file);
                         then = Bodies::Outdated;
                         continue;
@@ -341,7 +338,7 @@ impl OnDisk {
     ) {
         let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
         for (file, why) in without {
-            if why == NoText::Changed && !self.blocked && !self.unfollowed.contains(&file) {
+            if why == NoText::Changed && !self.blocked {
                 by_root.entry(file.0).or_default().push(file.1);
             }
         }
@@ -355,7 +352,7 @@ impl OnDisk {
         }
     }
 
-    /// Drop the hits in files found deleted (a branch switch), and take them
+    /// Drop the hits in files found gone (a branch switch), and take them
     /// off the total. Only from this answer: a failed read never forgets a
     /// file, and the warm the switch sets off reconciles the index.
     fn drop_gone(&self, found: &mut Matches) {
@@ -363,7 +360,7 @@ impl OnDisk {
             return;
         }
         let before = found.hits.len();
-        (found.hits).retain(|h| Self::key(h).is_none_or(|key| !self.gone.contains(&key)));
+        found.hits.retain(|h| self.stands(h));
         found.total = found.total.saturating_sub(before - found.hits.len());
     }
 }
@@ -371,7 +368,7 @@ impl OnDisk {
 /// Why a hit's text couldn't be read from its file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoText {
-    /// The file is gone from a checkout that's there.
+    /// There's no file, in a checkout that's there.
     Gone,
     Unreadable,
     /// It holds other content than the hit's lines count in.
@@ -399,9 +396,8 @@ fn read_definitions<'a>(
         let root = std::path::Path::new(&file.0);
         let source = match crate::index::read_source(&root.join(&file.1)) {
             Ok(source) => source,
-            Err(e) => {
-                let gone = e.kind() == std::io::ErrorKind::NotFound && root.is_dir();
-                let why = if gone {
+            Err(_) => {
+                let why = if crate::index::file_gone(root, &file.1) {
                     NoText::Gone
                 } else {
                     NoText::Unreadable

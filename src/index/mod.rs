@@ -1993,11 +1993,9 @@ pub(crate) enum Refresh {
     /// File changed, and the index couldn't take it in: another writer holds
     /// the database.
     Unwritten,
-    /// File changed, but no pass would read it now (ignored since, or a link),
-    /// so the index keeps what it has.
-    Unfollowed,
-    /// Gone from a root that's there (a branch switch deleted it): kept in the
-    /// index all the same, for a pass to reconcile, but no answer now.
+    /// What the index has of it, no pass would hold now: from a root that's
+    /// there it was deleted, or it isn't a regular file, or it's ignored and
+    /// edited. Kept in the index for a pass to reconcile, but no answer now.
     Missing,
 }
 
@@ -2330,6 +2328,11 @@ fn on_disk(path: &Path) -> OnDisk {
     }
 }
 
+/// Whether `rel` is known to be no regular file in a checkout that's there.
+pub(crate) fn file_gone(root: &Path, rel: &str) -> bool {
+    matches!(on_disk(&root.join(rel)), OnDisk::Absent) && root.is_dir()
+}
+
 /// Admit a path an enumeration named into a pass: its key and mtime when it's
 /// a source file on disk the pass hasn't seen yet. Records it in `seen`, which
 /// reconcile keeps — so an absent file (git still lists one deleted without
@@ -2528,43 +2531,42 @@ pub(crate) fn refresh_files(
     // Stat before reading: an edit landing mid-read then leaves an mtime newer
     // than what was hashed, so the next check reads again rather than trusting
     // it. An unchanged mtime is the same skip the indexer's walk makes.
+    let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
     let mut moved = Vec::new();
     for (i, rel) in rels.iter().enumerate() {
-        let stat = std::fs::metadata(root.join(rel)).ok();
-        let mtime = stat.as_ref().and_then(mtime_of);
-        if mtime.is_none() || store.file_mtime(checkout.id, rel)? != Some(mtime) {
-            moved.push((i, *rel, stat));
+        match on_disk(&root.join(rel)) {
+            OnDisk::File(mtime) => {
+                if mtime.is_none() || store.file_mtime(checkout.id, rel)? != Some(mtime) {
+                    moved.push((i, *rel, mtime));
+                }
+            }
+            OnDisk::Absent if root.is_dir() => outcomes[i] = Refresh::Missing,
+            OnDisk::Absent | OnDisk::Unknown => {} // leave it, don't forget
         }
     }
-    // a file no pass would read now (ignored since) waits for a sweep to drop it
-    let on_disk = moved.iter().filter(|(_, _, stat)| stat.is_some());
-    let (reached, _) = walk_reaches(root, on_disk.map(|(_, rel, _)| *rel));
+    let (reached, _) = walk_reaches(root, moved.iter().map(|(_, rel, _)| *rel));
 
-    let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
     let mut updated = Vec::new();
-    for (i, rel, stat) in moved {
-        if stat.is_some() && reached.get(rel).is_none() {
-            outcomes[i] = Refresh::Unfollowed;
-            continue;
-        }
-        if stat.as_ref().is_some_and(just_emptied) {
-            continue;
-        }
+    for (i, rel, mtime) in moved {
         let path = root.join(rel);
-        let source = match read_source(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => {
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| just_emptied(&m)) {
+            continue;
+        }
+        let Ok(source) = read_source(&path) else {
+            if file_gone(root, rel) {
                 outcomes[i] = Refresh::Missing;
-                continue;
             }
-            Err(_) => continue, // unreadable now — leave it, don't forget
+            continue;
         };
-        let mtime = stat.as_ref().and_then(mtime_of);
         let hash = content_hash(&source);
         if store.file_unchanged(checkout.id, rel, &hash)? {
             // touched, not edited: remember the new mtime so the next check stats
             // instead of reading it again
             let _ = store.set_file_mtime(checkout.id, rel, mtime, &hash);
+            continue;
+        }
+        if reached.get(rel).is_none() {
+            outcomes[i] = Refresh::Missing;
             continue;
         }
         let ext = path

@@ -579,7 +579,14 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         let incomplete = edited || asked.unfinished(store);
         // so the retry lands on a better index
         fresh.leave_warm(store, &asked);
-        let miss = Miss::judge(store, &asked, scan.as_ref(), incomplete, interrupted);
+        let miss = Miss::judge(
+            store,
+            &asked,
+            &fresh,
+            scan.as_ref(),
+            incomplete,
+            interrupted,
+        );
         if let (Some(cost), Some(root)) = (&scan, &asked.root) {
             note_live_scan(root, cost, false);
         }
@@ -730,10 +737,9 @@ fn left_out(hits: &[Hit], picks: &[usize]) -> Vec<(usize, &'static str)> {
         if exists.len() >= COUNTED_ON_DISK && !exists.contains_key(&file) {
             return false;
         }
-        !*exists.entry(file).or_insert_with(|| {
-            let path = std::path::Path::new(root).join(&h.file);
-            !matches!(path.try_exists(), Ok(false))
-        })
+        !*exists
+            .entry(file)
+            .or_insert_with(|| !crate::index::file_gone(std::path::Path::new(root), &h.file))
     })
 }
 
@@ -1178,6 +1184,7 @@ impl Miss {
     fn judge(
         store: &Store,
         asked: &Question,
+        fresh: &Fresh,
         scan: Option<&LiveCost>,
         incomplete: bool,
         interrupted: bool,
@@ -1189,7 +1196,14 @@ impl Miss {
         // is incomplete, the scope asked for may be in a file not read yet.
         let owner = |only| {
             let current = asked.checkout.map(|c| c.id);
-            crate::search::scope_miss_owner(store, asked.args.query, current, only, &asked.ctx)
+            crate::search::scope_miss_owner(
+                store,
+                asked.args.query,
+                current,
+                only,
+                &asked.ctx,
+                |h| fresh.stands(h),
+            )
         };
         let elsewhere = match asked.scope() {
             _ if incomplete => None,

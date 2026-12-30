@@ -1114,6 +1114,7 @@ pub(crate) fn scope_miss_owner(
     current: Option<i64>,
     only: Option<Checkout>,
     ctx: &Context,
+    stands: impl Fn(&Hit) -> bool,
 ) -> Option<String> {
     let (leaf, qualifier) = score::parse_qualified(query);
     qualifier?;
@@ -1122,7 +1123,7 @@ pub(crate) fn scope_miss_owner(
     let hit = bare
         .hits
         .iter()
-        .find(|h| h.features.iter().any(|f| f.name == "exact"))?;
+        .find(|h| h.features.iter().any(|f| f.name == "exact") && stands(h))?;
     Some(match &hit.parent {
         Some(parent) => format!("{parent} ({}:{})", hit.file, hit.line),
         None => format!("{}:{}", hit.file, hit.line),

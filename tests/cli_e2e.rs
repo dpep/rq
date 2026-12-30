@@ -969,44 +969,95 @@ fn show_says_which_match_it_could_not_read() {
     assert!(json(&out).is_array(), "the list's shape: {out}");
 }
 
+/// What isn't a file any more, or is ignored and changed, holds nothing an
+/// index would: it's no answer, wherever it ranks. Ignored alone, it stands.
 #[test]
-fn show_prints_nothing_from_a_file_the_index_no_longer_follows() {
-    let settle = |n: u8| format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
-    // edited, then ignored; or swapped for a link: no refresh reads it again
-    let ignored = |dir: &Path| {
-        fs::write(dir.join("c1.rb"), format!("# a\n# b\n{}", settle(1))).unwrap();
-        fs::write(dir.join(".gitignore"), "c1.rb\n").unwrap();
+fn a_file_no_index_would_hold_is_no_answer() {
+    let settle = |n: usize| format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
+    let ignored = |file: &Path, src: String| {
+        fs::write(file, format!("# a\n# b\n{src}")).unwrap();
+        fs::write(file.with_file_name(".gitignore"), "c*.rb\n").unwrap();
     };
-    let linked = |dir: &Path| {
-        fs::write(dir.join("other.txt"), format!("# a\n# b\n{}", settle(1))).unwrap();
-        fs::remove_file(dir.join("c1.rb")).unwrap();
-        std::os::unix::fs::symlink("other.txt", dir.join("c1.rb")).unwrap();
+    let linked = |file: &Path, src: String| {
+        fs::write(file.with_file_name("other.txt"), src).unwrap();
+        fs::remove_file(file).unwrap();
+        std::os::unix::fs::symlink("other.txt", file).unwrap();
     };
-    for change in [&ignored as &dyn Fn(&Path), &linked] {
-        let (dir, db) = scratch("show-unfollowed");
-        for n in 1..=2 {
-            fs::write(dir.join(format!("c{n}.rb")), settle(n)).unwrap();
+    let directory = |file: &Path, _: String| {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    };
+    for (how, change) in [
+        ("ignored", &ignored as &dyn Fn(&Path, String)),
+        ("linked", &linked),
+        ("directory", &directory),
+    ] {
+        // the first look's own, then what moves up past it
+        for (deleted, changed) in [(0..0, 1..2), (0..0, 1..5), (1..4, 4..6)] {
+            let (dir, db) = scratch("no-file");
+            let file = |n: usize| dir.join(format!("c{n}.rb"));
+            for n in 1..=6 {
+                fs::write(file(n), settle(n)).unwrap();
+            }
+            git_init_commit(&dir);
+            rq(&db, &dir, &["--index"]);
+            deleted
+                .clone()
+                .for_each(|n| fs::remove_file(file(n)).unwrap());
+            changed.clone().for_each(|n| change(&file(n), settle(n)));
+            let top = format!("c{}.rb", changed.end);
+
+            for args in [&["settle", "-l", "1"][..], &["--show", "settle", "-l", "1"]] {
+                let args = [args, &["-J", "-v"]].concat();
+                let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+                assert_eq!(
+                    (code, top_file(&out)),
+                    (0, top.clone()),
+                    "{how} {args:?}: {out}"
+                );
+                let searches = err.matches("search \"settle\": recall").count();
+                assert!(searches <= 4, "{how}: {searches}");
+            }
+            let run = rq_cmd(&db, &dir)
+                .args(["--open", "settle"])
+                .env("RQ_OPEN", "echo")
+                .output()
+                .unwrap();
+            let opened = String::from_utf8_lossy(&run.stdout);
+            assert!(opened.contains(&top), "{how}: {opened}");
+
+            // with a writer holding the index, what isn't a file is still out
+            if how != "ignored" {
+                let writer = rusqlite::Connection::open(&db).unwrap();
+                writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                let args = ["settle", "-l", "1", "-J", "--no-wait"];
+                let (_, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+                assert_eq!(top_file(&out), top, "{how}, locked: {out}");
+            }
+
+            // alone, it is a miss: for good, if a pass wouldn't read it either
+            let settled = how == "ignored" && deleted.is_empty();
+            let miss = if settled { 1 } else { 2 };
+            let alone = format!("C{}#settle", changed.start);
+            for args in [&["--no-wait", &alone][..], &["--no-wait", "--show", &alone]] {
+                let (code, out, err) = rq_full(&db, &dir, args, &NO_CHILD, None);
+                assert_eq!((code, out.as_str()), (miss, ""), "{how} {args:?}: {err}");
+                assert!(!err.contains("c1.rb"), "{how} {args:?}: {err}");
+            }
         }
-        git_init_commit(&dir);
-        rq(&db, &dir, &["--index"]);
-        change(&dir);
-        for limit in [&[][..], &["-l", "1"]] {
-            let args = [&["--show", "settle"], limit].concat();
-            let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
-            assert_eq!(code, 0, "{err}");
-            assert!(out.contains(":body2") && !out.contains("c1.rb"), "{out}");
-            assert!(err.contains("c1.rb (changed"), "{err}");
-        }
-        // alone, it is listed, without a line that isn't its own
-        let args = ["--show", "C1#settle", "-J"];
-        let (_, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
-        let row = json(&out);
-        assert_eq!(row["file"], "c1.rb", "{out}");
-        assert!(
-            row.get("body").is_none() && row.get("signature").is_none(),
-            "{out}"
-        );
     }
+
+    let (dir, db) = scratch("ignored-only");
+    fs::write(dir.join("c1.rb"), settle(1)).unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    fs::write(dir.join(".gitignore"), "c1.rb\n").unwrap();
+    let touched = fs::File::options().write(true).open(dir.join("c1.rb"));
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    touched.unwrap().set_modified(later).unwrap();
+    let args = ["--show", "settle", "--no-wait"];
+    let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    assert!(code == 0 && out.contains(":body1"), "{out}{err}");
 }
 
 /// `tar x`, `rsync -t` and `cp -p` write new content under the old mtime.
@@ -1078,27 +1129,6 @@ fn show_keeps_a_live_match_when_an_indexed_one_is_searched_for_again() {
     assert_eq!(read, [("index", 4), ("live", 2)], "{out}");
     assert!(rows.iter().all(|r| r["total"] == 2), "{out}");
     assert!(rows[0]["body"].as_str().unwrap().contains(":Cart"), "{out}");
-}
-
-#[test]
-fn show_does_not_search_again_for_each_file_no_pass_reads() {
-    let (dir, db) = scratch("many-unfollowed");
-    let settle = |n: u8| format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
-    for n in 1..=20 {
-        fs::write(dir.join(format!("c{n}.rb")), settle(n)).unwrap();
-    }
-    git_init_commit(&dir);
-    rq(&db, &dir, &["--index"]);
-    for n in 1..=20 {
-        fs::write(dir.join(format!("c{n}.rb")), format!("# a\n{}", settle(n))).unwrap();
-    }
-    fs::write(dir.join(".gitignore"), "*.rb\n").unwrap();
-
-    let args = ["--show", "settle", "-l", "1", "-v"];
-    let (_, _, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
-    assert!(err.contains("and 17 more"), "{err}");
-    let searches = err.matches("search \"settle\": recall").count();
-    assert!((1..=2).contains(&searches), "{searches}: {err}");
 }
 
 #[test]

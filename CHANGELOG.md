@@ -25,6 +25,8 @@ and aren't listed; see `git log` for those.
   Only the first `--limit` were checked against the disk, so the next ones could name a
   deleted file or an old line. With all of those deleted, the next match is now found
   instead of reporting none yet.
+- **A file that became a directory or a symlink, or is now ignored and edited, no longer
+  answers.** The next match does. An ignored file that hasn't changed still answers.
 
 ## 0.63.1 — 2026-12-29
 

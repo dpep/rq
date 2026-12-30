@@ -236,7 +236,7 @@ fn refresh_leaves_a_file_an_ignore_rule_now_excludes() {
         .unwrap();
     assert_eq!(
         index::refresh_file(&mut store, repo, &dir, "a.rb").unwrap(),
-        Refresh::Unfollowed
+        Refresh::Missing
     );
     let found = |q: &str| {
         !search::search(&store, q, None, None, &search::Context::default(), 5)

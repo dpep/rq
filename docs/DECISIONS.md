@@ -5448,7 +5448,7 @@ branch between this process's search and its check, and the file then reads as u
 against rows that are already old. That printed wrong lines in 18 of 60 switches. On a
 mismatch the index forgets the file's mtime, since an edit can keep it (`tar x`,
 `rsync -t`), so the file is read again and the search reruns; the third time it is left out,
-and at once when another writer holds the index or no pass would read the file. `store.data_version()` would have said
+and at once when another writer holds the index. `store.data_version()` would have said
 that something was written, but not a file the index no longer follows (ignored since, or
 now a symlink), nor an edit between the check and the read.
 
@@ -5460,6 +5460,12 @@ file written in several chunks can be caught partway the same way; that isn't co
 since distrusting every fresh mtime made each edit read as not indexed yet. The price: a
 file emptied on purpose still answers in the list for those 100 ms.
 
+*What is no answer.* A row whose file an index pass wouldn't hold as it is now: deleted, no
+longer a regular file (a directory, a symlink), or ignored and edited. It's left out in
+every mode, at the first look too, so the next match answers, or a miss does. A file that
+is ignored but unchanged still answers: what it says is on disk. One that can't be read
+stays in the list, since nothing is known of it.
+
 *What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
 `stat` for each file left out, up to 300: on discourse's `initialize` all of them took
 `-l 1` from 17 to 23 ms. Past that the count is the index's. A definition renamed or added in a file that wasn't
@@ -5467,7 +5473,12 @@ printed is counted as the index has it: reading every one would make `-l 1` cost
 `-l 0` does. The next search is right, since `--show` now hands a moved worktree to the
 warm child as the list does.
 
-*Not covered:* a list, `--open` or `--web` gives the old line for an edit that kept the
+*What `total` counts.* What the index holds, less the files the search found gone. A deleted
+file past those it checked still counts.
+
+*Not covered:* while another writer holds the index, an edited file's row keeps its old
+line in a list, `--open` or `--web`; in a list, the missing `signature` tells. Leaving the
+row out would turn a definition that only moved into a miss. And a list, `--open` or `--web` gives the old line for an edit that kept the
 file's mtime, since only reading the file tells: the list omits `signature` for that row,
 and the next one has it, since the mtime is forgotten there too. And a deleted file drops the whole match when
 it held the best of several folded declarations, until the index catches up.
