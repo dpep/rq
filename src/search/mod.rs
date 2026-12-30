@@ -14,7 +14,7 @@ pub(crate) use score::{
     match_positions, match_quality, parse_qualified, path_stem,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::core::{PrivateScope, Visibility, now_unix};
@@ -115,6 +115,10 @@ pub(crate) struct Anchor {
     /// anchor's line (`Foo::Widget#save` → `[foo, widget, save]`); empty when
     /// the line sits outside every definition.
     scope: Vec<String>,
+    /// Each scope opened around the anchor, by its whole path. Fewer than
+    /// `scope` spells: `class Admin::Report` opens no `Admin`, so a name
+    /// inside it isn't looked up there.
+    opened: Vec<Vec<String>>,
     /// The language tags the anchor's file can refer to definitions in, as its
     /// plugin declares them; empty when no plugin handles the file.
     reach: Vec<&'static str>,
@@ -135,21 +139,25 @@ impl Anchor {
     /// An anchor at `line` of `file`, given that file's definitions as they
     /// stand now. Language-blind: only spans and recorded parents are read.
     pub(crate) fn new(root: String, file: String, line: i64, defs: &[SymbolRow]) -> Self {
-        let innermost = defs
-            .iter()
-            .filter(|d| d.line <= line && line <= d.end_line.unwrap_or(d.line))
-            .max_by_key(|d| (d.line, std::cmp::Reverse(d.end_line)));
-        let scope = innermost.map_or_else(Vec::new, |d| {
-            let mut scope = d.parent.as_deref().map_or_else(Vec::new, score::segments);
-            scope.push(d.name.to_ascii_lowercase());
-            scope
-        });
+        let around = || {
+            defs.iter()
+                .filter(|d| d.line <= line && line <= d.end_line.unwrap_or(d.line))
+        };
+        let path = |d: &SymbolRow| {
+            let mut path = d.parent.as_deref().map_or_else(Vec::new, score::segments);
+            path.push(d.name.to_ascii_lowercase());
+            path
+        };
+        let innermost = around().max_by_key(|d| (d.line, std::cmp::Reverse(d.end_line)));
+        let scope = innermost.map_or_else(Vec::new, path);
+        let opened = around().map(path).collect();
         let reach = crate::lang::reachable_from(&file);
         let tree = score::secondary_tree(&file).map(str::to_string);
         Anchor {
             root,
             file,
             scope,
+            opened,
             reach,
             tree,
             dir: None,
@@ -667,46 +675,101 @@ fn constructor_owner(hits: &mut Vec<Hit>) {
     }
 }
 
+/// Settle what depends on the other results, over a whole set of them. Safe to
+/// repeat when two sets merge: an earlier answer is dropped first.
+fn relate(query: &str, hits: &mut [Hit], anchor: Option<&Anchor>) {
+    for h in hits.iter_mut() {
+        // a class standing in for `Foo.new` was settled against its own kind,
+        // by the owner search that found it
+        if let Some(i) = h.features.iter().position(|f| f.name == "top_level")
+            && h.features.iter().all(|f| f.name != "constructor_owner")
+        {
+            h.score -= h.features.remove(i).value;
+        }
+    }
+    top_level(query, hits, anchor);
+}
+
 /// The definition a query names in full is the one it means when others only
 /// end in that name. By name alone, that is a type nothing encloses: `Account`
 /// the model over `Billing::Providers::Account`, which `depth` leaves tied
 /// (DECISIONS D43). With an owner, it is the member of the owner typed:
 /// `Account#open?` over `Admin::Account`'s (D76).
+/// Asked from inside `Admin`, both mean `Admin`'s, the innermost one there.
 /// Relative to the results, not a bonus for any top-level definition: in Rust
 /// or Go every type is top-level, and a flat bonus ranked `Copy` over `copy`.
 /// By name alone only types take it, since a function's parent is its owner,
 /// not a namespace.
-fn top_level(query: &str, hits: &mut [Hit]) {
-    let scope = score::parse_qualified(query).1.map(score::segments);
-    // whether the query names `h` in full, or only its tail; `None` when it
-    // says neither
-    let in_full = |h: &Hit| match &scope {
-        None => score::is_primary_kind(&h.kind).then_some(h.parent.is_none()),
-        Some(scope) => h
-            .features
-            .iter()
-            .any(|f| f.name == "parent")
-            .then(|| h.parent.as_deref().map(score::segments).as_ref() == Some(scope)),
+fn top_level(query: &str, hits: &mut [Hit], anchor: Option<&Anchor>) {
+    let typed = score::parse_qualified(query).1.map(score::segments);
+    // how many scopes around the name typed the anchor is inside, 0 for a name
+    // typed in full; `Some(None)` for one only its tail fits; `None` when the
+    // query says neither
+    let level = |h: &Hit| -> Option<Option<usize>> {
+        let parent = h.parent.as_deref().map(score::segments).unwrap_or_default();
+        let outer = match &typed {
+            None => score::is_primary_kind(&h.kind).then_some(&parent[..])?,
+            Some(_) if h.features.iter().all(|f| f.name != "parent") => return None,
+            Some(scope) => match parent.strip_suffix(&scope[..]) {
+                Some(outer) => outer,
+                None => return Some(None),
+            },
+        };
+        let inside = |a: &Anchor| a.opened.iter().any(|s| s == outer);
+        Some((outer.is_empty() || anchor.is_some_and(inside)).then_some(outer.len()))
     };
-    let nested: std::collections::HashSet<String> = hits
-        .iter()
-        .filter(|h| in_full(h) == Some(false))
-        .map(|h| h.name.clone())
-        .collect();
-    let bonus = match scope {
+    let levels: Vec<_> = hits.iter().map(level).collect();
+    let mut best: HashMap<String, Option<usize>> = HashMap::new();
+    for (h, level) in hits.iter().zip(&levels) {
+        if let Some(level) = level {
+            let best = best.entry(h.name.clone()).or_default();
+            *best = (*best).max(*level);
+        }
+    }
+    // the most any outnamed definition of the name gains from being edited
+    let mut rival: HashMap<String, f64> = HashMap::new();
+    for (h, level) in hits.iter().zip(&levels) {
+        if level.is_some_and(|l| l < best[&h.name]) {
+            let gain = if secondary(h) { 0.0 } else { edited(h) };
+            let most = rival.entry(h.name.clone()).or_default();
+            *most = most.max(gain);
+        }
+    }
+    let bonus = match typed {
         None => TOP_LEVEL_BONUS,
         Some(_) => WHOLE_SCOPE_BONUS,
     };
-    for h in hits.iter_mut() {
-        if in_full(h) == Some(true) && nested.contains(&h.name) {
-            let value = bonus * score::match_quality(&h.features);
-            h.features.push(score::Feature {
-                name: "top_level",
-                value,
-            });
-            h.score += value;
+    for (h, level) in hits.iter_mut().zip(levels) {
+        if level.is_none_or(|l| l != best[&h.name]) {
+            continue;
         }
+        let Some(&rival) = rival.get(&h.name) else {
+            continue;
+        };
+        // what was typed says more than what was edited, where the language
+        // records whole namespaces for the name to be read in
+        let says = !secondary(h) && crate::lang::records_namespaces(&h.language);
+        let catch_up = if says {
+            (rival - edited(h)).max(0.0)
+        } else {
+            0.0
+        };
+        let value = bonus * score::match_quality(&h.features) + catch_up;
+        h.features.push(score::Feature {
+            name: "top_level",
+            value,
+        });
+        h.score += value;
     }
+}
+
+/// What `h` gains from its file having changed lately.
+fn edited(h: &Hit) -> f64 {
+    h.features
+        .iter()
+        .filter(|f| matches!(f.name, "recency" | "branch"))
+        .map(|f| f.value)
+        .sum()
 }
 
 /// Sized below a kind step (15): past that, Ruby's reopened builtins (`class
@@ -794,7 +857,7 @@ pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static st
     let top = &hits[shown[0]];
     let mut counts = [
         (0, "in tests, examples or generated code"),
-        (0, "nested in another scope"),
+        (0, "in another scope"),
         (0, "ranked lower"),
     ];
     for i in namesakes(hits, top).filter(|i| shown.binary_search(i).is_err()) {
@@ -939,7 +1002,7 @@ fn search_query(
             Some(to_hit(row?, scored))
         })
         .collect();
-    top_level(query, &mut hits);
+    relate(query, &mut hits, ctx.anchor.as_ref());
     let n_hits = hits.len();
     let t_score = t.elapsed();
 
@@ -1049,7 +1112,8 @@ pub(crate) fn live_search(
         .collect();
     let reach = ctx.reach_splits(&rows);
     let rank = |q: &str| -> Vec<Hit> {
-        rows.iter()
+        let mut hits: Vec<Hit> = rows
+            .iter()
             .filter_map(|row| {
                 rank_one(
                     q,
@@ -1063,7 +1127,9 @@ pub(crate) fn live_search(
                 source: Source::Live,
                 ..hit
             })
-            .collect()
+            .collect();
+        relate(q, &mut hits, ctx.anchor.as_ref());
+        hits
     };
     let mut hits = rank(query);
     // `Foo.new` with no constructor in Foo: the class answers, as in `search`
@@ -1094,15 +1160,16 @@ pub(crate) struct LiveScan {
 /// higher score), then re-rank and truncate. Used to blend index and live-scan
 /// results, which were ranked apart. `reach` is whether reach split either
 /// one's candidates — their union's answer — and when it did, every reachable
-/// hit has the boost, whichever set it came from.
+/// hit has the boost, whichever set it came from. What depends on the other
+/// results is settled again over both.
 pub(crate) fn merge(
+    query: &str,
     a: Vec<Hit>,
     b: Vec<Hit>,
     reach: bool,
     limit: usize,
     ctx: &Context,
 ) -> Vec<Hit> {
-    use std::collections::HashMap;
     // `file` is root-relative, so a file is its root joined to it: the same
     // path in two checkouts is two hits, and a checkout a parent dir's live
     // scan reaches is one
@@ -1124,6 +1191,7 @@ pub(crate) fn merge(
     if reach && let Some(anchor) = &ctx.anchor {
         anchor.reach_over(&mut hits);
     }
+    relate(query, &mut hits, ctx.anchor.as_ref());
     sort_and_truncate(&mut hits, limit);
     hits
 }
@@ -1609,7 +1677,14 @@ mod tests {
         };
         let from_index = vec![mk("User", 100.0)];
         let from_live = vec![mk("User", 500.0), mk("Account", 200.0)];
-        let merged = merge(from_index, from_live, false, 10, &Context::default());
+        let merged = merge(
+            "Widget",
+            from_index,
+            from_live,
+            false,
+            10,
+            &Context::default(),
+        );
         assert_eq!(merged.len(), 2, "the duplicate User is collapsed");
         assert_eq!(merged[0].name, "User");
         assert_eq!(merged[0].score, 500.0, "the higher-scored duplicate wins");
@@ -1620,6 +1695,7 @@ mod tests {
             ..mk("User", 100.0)
         };
         let merged = merge(
+            "Widget",
             vec![elsewhere],
             vec![mk("User", 500.0)],
             false,
@@ -1637,7 +1713,14 @@ mod tests {
             file: "repo/a.rb".into(),
             ..mk("User", 500.0)
         };
-        let merged = merge(vec![inner], vec![outer], false, 10, &Context::default());
+        let merged = merge(
+            "Widget",
+            vec![inner],
+            vec![outer],
+            false,
+            10,
+            &Context::default(),
+        );
         assert_eq!(merged.len(), 1, "one file by its absolute path");
     }
 
@@ -1681,6 +1764,7 @@ mod tests {
         };
         // the index's set split on its Ruby row; the live one, all TS, didn't
         let merged = merge(
+            "Widget",
             vec![
                 mk("b.ts", "typescript", 817.0, true),
                 mk("a.rb", "ruby", 417.0, false),
@@ -1695,6 +1779,7 @@ mod tests {
         // the index's Ruby candidate split it but ranked no hit: the decision
         // is the candidates', not the hits' that survived
         let merged = merge(
+            "Widget",
             Vec::new(),
             vec![mk("c.ts", "typescript", 556.0, false)],
             true,
@@ -1704,6 +1789,7 @@ mod tests {
         assert_eq!(merged[0].score, 956.0, "{:?}", merged[0].features);
         // nothing out of reach in either set: nobody is boosted
         let merged = merge(
+            "Widget",
             vec![mk("b.ts", "typescript", 417.0, false)],
             vec![mk("c.ts", "typescript", 556.0, false)],
             false,
@@ -2045,6 +2131,78 @@ mod tests {
             one.iter()
                 .all(|h| h.features.iter().all(|f| f.name != "top_level"))
         );
+    }
+
+    /// One definition per file, in Ruby.
+    fn store_of(defs: &[(&str, Option<&str>, &str, Kind)]) -> Store {
+        let mut store = Store::open_in_memory().unwrap();
+        let repo = store.test_checkout(&crate::core::RepoIdentity::local("/tmp/x"));
+        for (file, parent, name, kind) in defs {
+            let def = Symbol {
+                parent: parent.map(str::to_string),
+                ..sym(name, *kind)
+            };
+            store
+                .replace_file_symbols(repo, file, "ruby", None, "h", &[def])
+                .unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn a_name_typed_in_full_outweighs_an_edit_but_not_the_anchors_own_scope() {
+        let store = store_of(&[
+            ("app/account.rb", None, "Account", Kind::Class),
+            (
+                "app/account_open.rb",
+                Some("Account"),
+                "open?",
+                Kind::Method,
+            ),
+            (
+                "app/admin/account.rb",
+                Some("Admin"),
+                "Account",
+                Kind::Class,
+            ),
+            (
+                "app/admin/account_open.rb",
+                Some("Admin::Account"),
+                "open?",
+                Kind::Method,
+            ),
+        ]);
+        let edited = ["app/admin/account.rb", "app/admin/account_open.rb"].map(String::from);
+        let first = |q: &str, anchor: Option<Anchor>| {
+            let ctx = Context {
+                active: ActiveFiles::new(edited.clone()),
+                anchor,
+                ..Context::default()
+            };
+            let hits = search(&store, q, None, None, &ctx, 10).unwrap().hits;
+            hits[0].file.clone()
+        };
+        assert_eq!(first("Account#open?", None), "app/account_open.rb");
+        assert_eq!(first("Account", None), "app/account.rb");
+
+        let inside = |scope: &str| {
+            let defs = [row(scope, None, "lib/x.rb", (1, 9))];
+            Some(Anchor::new(
+                "local:/tmp/x".into(),
+                "lib/x.rb".into(),
+                2,
+                &defs,
+            ))
+        };
+        assert_eq!(
+            first("Account#open?", inside("Admin")),
+            "app/admin/account_open.rb"
+        );
+        assert_eq!(first("Account", inside("Admin")), "app/admin/account.rb");
+        // `class Admin::Report` opens no `Admin` to look in
+        let compact = [row("Report", Some("Admin"), "lib/x.rb", (1, 9))];
+        let anchor = Anchor::new("local:/tmp/x".into(), "lib/x.rb".into(), 2, &compact);
+        assert_eq!(first("Account#open?", Some(anchor)), "app/account_open.rb");
     }
 
     #[test]

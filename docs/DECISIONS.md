@@ -5222,6 +5222,28 @@ a Ruby method of a nested class. Lifting them would let a field outrank a method
 anchored unchanged, regress 60 of 63 both sides. The set's qualified queries are Rust, so
 it shows no harm and cannot show the gain.
 
+*Amended the same day (after 0.63.0):* a hunt found the bonus lost to an edit and beat an
+anchor. Recency adds up to 120 and a branch edit 180, so with only `admin/account.rb`
+edited, `Account#open?` and `--show Account` gave `Admin`'s. And asked from inside
+`module Admin`, where Ruby reads `Account` as `Admin::Account`, the top-level one came
+first. Now:
+
+- The definition named in full also makes up the difference in recency and branch between
+  it and the most recently edited of the others. A bigger constant would have moved the
+  answers with nothing edited, which the table above settled. Only where the language
+  records whole namespaces (Ruby): elsewhere "in full" is often a module nobody recorded.
+- The bonus goes to the innermost definition whose scope is open around the anchor, the
+  top-level one when none is. `class Admin::Report` opens no `Admin`, as in Ruby.
+- A live scan settles this too, and a scan merged with the index settles it over both.
+
+On the hunt's anchored pairs, scored by Ruby's lexical lookup (the nested set is redrawn
+each run, so its counts move by a few):
+
+| meant | 0.62.2 | 0.63.0 | now |
+|---|---|---|---|
+| the nested owner (94) | 39 | 16 | 94 |
+| the top-level owner (96) | 44 | 90 | 90 |
+
 *Reverses if:* callers are seen typing the tail of an owner to mean the nested one while a
 whole one exists.
 

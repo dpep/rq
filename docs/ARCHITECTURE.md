@@ -524,7 +524,10 @@ why a result ranked where it did:
   results, so `Account` answers the top-level model before a
   `Billing::Providers::Account` that `depth` leaves tied with it (D43). With an
   owner typed, the member of that owner earns 40 when an owner that only ends in
-  it has a member of the same name: `Account#open?` over `Admin::Account`'s (D76)
+  it has a member of the same name: `Account#open?` over `Admin::Account`'s (D76).
+  In a language that records whole namespaces it also makes up what `recency` and
+  `branch` give the others, so an edit doesn't change which one a name means. Asked
+  from inside `module Admin`, `Account` is `Admin`'s, and that one earns it instead
 - **test path** — a definition under `test/`, `spec/` and the like, or in a
   `_test`/`_spec` file, takes −400 on a literal match, enough to cross from exact
   to prefix. A fuzzy or typo match gives up 0.4 × its name evidence instead, so a

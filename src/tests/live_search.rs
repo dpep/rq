@@ -41,6 +41,28 @@ fn live_search_finds_symbols_without_an_index() {
 }
 
 #[test]
+fn live_search_prefers_the_name_typed_in_full_as_the_index_does() {
+    let dir = scratch_dir("full-name");
+    // the nested one is longer, and its file sorts first
+    fs::write(
+        dir.join("a.rb"),
+        "module Admin\n  class Account\n    def open?\n      1\n    end\n  end\nend\n",
+    )
+    .unwrap();
+    fs::write(dir.join("b.rb"), "class Account\n  def open? = true\nend\n").unwrap();
+    let scan = search::live_search(
+        &index::LiveTree::detect(&dir),
+        "Account#open?",
+        10,
+        &HashSet::new(),
+        None,
+        false,
+        &search::Context::default(),
+    );
+    assert_eq!(scan.hits[0].file, "b.rb");
+}
+
+#[test]
 fn live_search_skips_already_indexed_files() {
     let dir = scratch_dir("skip");
     fs::write(dir.join("a.rb"), "class Alpha\nend\n").unwrap();

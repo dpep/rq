@@ -778,7 +778,10 @@ fn show_prints_the_definition_named_in_full_over_nested_namesakes() {
         let (code, out, err) = rq_full(&db, &dir, &["--show", query], &[], None);
         assert_eq!(code, 0, "{out}{err}");
         assert!(out.contains(":real") && !out.contains(":nested"), "{out}");
-        assert!(err.contains("2 more") && err.contains("nested"), "{err}");
+        assert!(
+            err.contains("2 more") && err.contains("another scope"),
+            "{err}"
+        );
     }
     // a scope typed picks its own
     let (_, out) = rq(&db, &dir, &["--show", "Admin::Account"]);

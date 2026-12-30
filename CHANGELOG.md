@@ -7,6 +7,17 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Fixed
+
+- **An edit no longer changes which Ruby definition a full name means.** With only
+  `admin/account.rb` edited, `rq 'Account#open?'` and `rq --show Account` gave
+  `Admin::Account`'s.
+- **Asked from inside `module Admin`, `Account#open?` is `Admin::Account`'s again.**
+  0.63.0 put the top-level one first even with `--anchor` there.
+- **A directory rq hasn't indexed ranks a name typed in full as an indexed one does.**
+
 ## 0.63.0 — 2026-12-29
 
 ### Added
