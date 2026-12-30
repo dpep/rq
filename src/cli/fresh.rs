@@ -115,7 +115,7 @@ impl<'a> Fresh<'a> {
     /// disk into a definitive miss.
     pub(super) fn settle_miss(
         &mut self,
-        store: &Store,
+        store: &mut Store,
         asked: &Question,
         found: &mut Matches,
     ) -> bool {
@@ -132,6 +132,10 @@ impl<'a> Fresh<'a> {
         } else {
             self.search_again(store, asked, found);
             asked.narrow(&mut found.hits);
+            // what this found is as unchecked as what the first search did
+            if asked.args.show {
+                self.read_shown(store, asked, found);
+            }
         }
         moved
     }

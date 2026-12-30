@@ -7,6 +7,14 @@ Entries are reconstructed from tags and their release notes, so they summarise
 what shipped rather than every commit. Releases before 0.26.2 predate tagging
 and aren't listed; see `git log` for those.
 
+## Unreleased
+
+### Fixed
+
+- **`--show` prints the body of a definition indexed while it was looking.** When
+  another rq read an edit in just as `--show` was about to report a miss, it printed
+  the heading alone.
+
 ## 0.63.1 — 2026-12-29
 
 ### Changed
