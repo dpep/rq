@@ -43,9 +43,20 @@ impl<'a> Fresh<'a> {
         self.on_disk.drop_gone(found);
     }
 
-    /// Search again, without what is known to be gone from the disk.
+    /// Replace what the index gave `found` with what it holds now, less what is
+    /// known to be gone from the disk, and keeping what a live scan gave. A
+    /// search that fails leaves `found` be.
     fn search_again(&self, store: &Store, asked: &Question, found: &mut Matches) {
-        asked.search_again(store, found);
+        if let Ok(again) = asked.search(store) {
+            let before = std::mem::replace(found, again);
+            let scanned: Vec<_> = (before.hits.into_iter())
+                .filter(|h| h.source == crate::search::Source::Live)
+                .collect();
+            if !scanned.is_empty() {
+                let reach = found.reach;
+                asked.blend(found, scanned, reach);
+            }
+        }
         self.on_disk.drop_gone(found);
     }
 

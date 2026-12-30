@@ -1,7 +1,7 @@
 //! `rq <query>` and batch mode: warm, poll, rank, and settle on an answer.
 
 use super::*;
-use crate::search::Matches;
+use crate::search::{Hit, Matches, Source};
 
 /// Count one run of `rq --{mode}` for `--usage`: a row whose flags lead with
 /// the command's name, then its output format and `extra` knobs.
@@ -241,6 +241,19 @@ impl<'a> Question<'a> {
         self.coverage == Some(Coverage::Complete)
     }
 
+    /// Whether a miss is only "not yet": the index hadn't reached the end of
+    /// `root` when asked, or this search answers without waiting, and it
+    /// still hasn't. Where nothing warms (a dir rq doesn't track) the live scan
+    /// was whole.
+    fn unfinished(&self, store: &Store) -> bool {
+        self.warms && (self.wait.is_none() || self.warming()) && !self.complete(store)
+    }
+
+    /// Whether `root` is one this search leaves a warm behind for.
+    fn continuing(&self) -> bool {
+        self.warms && warm_detach_enabled()
+    }
+
     /// Whether `root` is fully indexed now.
     pub(super) fn complete(&self, store: &Store) -> bool {
         (self.here.as_deref()).is_some_and(|key| is_complete_key(store, key))
@@ -262,24 +275,8 @@ impl<'a> Question<'a> {
         crate::search::search(store, self.args.query, current, only, &self.ctx, self.depth)
     }
 
-    /// Replace what the index gave `found` with what it holds now, keeping
-    /// what a live scan did. A search that fails leaves `found` be.
-    pub(super) fn search_again(&self, store: &Store, found: &mut Matches) {
-        let Ok(again) = self.search(store) else {
-            return;
-        };
-        let before = std::mem::replace(found, again);
-        let scanned: Vec<_> = (before.hits.into_iter())
-            .filter(|h| h.source == crate::search::Source::Live)
-            .collect();
-        if !scanned.is_empty() {
-            let reach = found.reach;
-            self.blend(found, scanned, reach);
-        }
-    }
-
     /// Rank what a live scan found among what the index gave.
-    fn blend(&self, found: &mut Matches, scanned: Vec<crate::search::Hit>, reach: bool) {
+    pub(super) fn blend(&self, found: &mut Matches, scanned: Vec<Hit>, reach: bool) {
         let indexed = std::mem::take(&mut found.hits);
         let query = self.args.query;
         found.hits = crate::search::merge(query, indexed, scanned, reach, self.depth, &self.ctx);
@@ -288,14 +285,14 @@ impl<'a> Question<'a> {
 
     /// Keep the hits the caller would see: past the gates, and by `--path`,
     /// `--kind` and `--lang`.
-    pub(super) fn narrow(&self, hits: &mut Vec<crate::search::Hit>) {
+    pub(super) fn narrow(&self, hits: &mut Vec<Hit>) {
         apply_gates(self.args.query, hits);
         hits.retain(|h| self.ctx.filter.keeps(h));
     }
 
     /// [`Self::narrow`] of a copy: what the poll judges a warming answer by,
     /// since a filter can drop the top match.
-    pub(super) fn shown(&self, hits: &[crate::search::Hit]) -> Vec<crate::search::Hit> {
+    pub(super) fn shown(&self, hits: &[Hit]) -> Vec<Hit> {
         let mut hits = hits.to_vec();
         self.narrow(&mut hits);
         hits
@@ -517,15 +514,6 @@ pub(super) fn cmd_show_each(
 }
 
 pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
-    let &SearchArgs {
-        query,
-        out,
-        want,
-        open,
-        web,
-        show,
-        ..
-    } = args;
     let _timer = crate::trace::Timer::start("search done");
     let t_setup = std::time::Instant::now();
     // Brackets the warm decision as well as the session, so it outlives both.
@@ -543,14 +531,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         moved,
         ..
     } = session;
-    let root = asked.root.clone();
-    let root = root.as_deref();
-    let coverage = asked.coverage;
-    let here = asked.here.clone();
-
-    let warming_ok = asked.warms;
     let warm_span = crate::profile::span("setup: warm decision");
-
     let mut fresh = Fresh::new(store, &asked, moved);
     let mut wait = Wait::begin(store, &asked, active_paths);
     crate::trace!(
@@ -562,12 +543,14 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // coverage, deciding whether to warm. It runs on every query, so it counts
     // toward the first-answer budget even though no searching happened yet.
     drop(setup_span);
+
     let mut query_span = crate::profile::span("query");
     let mut found = match wait.answer(store, &mut asked) {
         Ok(found) => found,
         Err(e) => {
             let query = args.batch.then_some(args.echo);
-            return report_query(out, Failure::Database, query, format_args!("rq: {e}")).into();
+            let e = format_args!("rq: {e}");
+            return report_query(args.out, Failure::Database, query, e).into();
         }
     };
     query_span.note(|| {
@@ -578,295 +561,135 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         }
     });
     drop(query_span);
-    // Captured before we self-cancel below, so it reflects only a *user's* Ctrl-C.
+    // before the warm is stopped below, so it's only a *user's* Ctrl-C
     let interrupted = stopped();
 
     fresh.check_top(store, &asked, &mut found);
-
-    // Untracked non-git dir — nothing persisted, no warmer running — so scan it
-    // live in-memory (substring, then fuzzy) and blend with whatever the index
-    // gave. The only non-persisting scan left.
-    let mut live_scan = None;
-    // only this tree's own answer makes its scan unneeded: under `-a`, another
-    // checkout's exact match must not hide the definition beside you
-    let answered_here = found
-        .hits
-        .iter()
-        .any(|h| strong(h) && h.root.is_some() && h.root == here);
-    if !answered_here
-        && !wait.warms()
-        && coverage.is_none()
-        && let (Some(root), Some(identity)) = (root, &identity)
-    {
-        let tree = crate::index::LiveTree::new(root, identity.clone());
-        let (tail, cost) = live_fallback(&tree, query, asked.depth, &asked.ctx);
-        let reach = found.reach || tail.reach;
-        asked.blend(&mut found, tail.hits, reach);
-        live_scan = Some(cost);
-    }
-
+    let scan = if wait.warms() {
+        None
+    } else {
+        scan_live(&asked, identity.as_deref(), &mut found)
+    };
     asked.narrow(&mut found.hits);
-    if show {
+    if args.show {
         fresh.read_shown(store, &asked, &mut found);
     }
     let edited = found.hits.is_empty() && fresh.settle_miss(store, &asked, &mut found);
-    let Matches {
-        mut hits, total, ..
-    } = found;
-    // A filtered search reports what survived the filter — that's the set the
-    // caller asked about — counted before any cut.
-    let total = if args.filters() { hits.len() } else { total };
 
-    if hits.is_empty() {
-        // so that coverage is settled below
+    if found.hits.is_empty() {
+        // so that the coverage judged is what the warm left
         wait.stop();
-        // A miss against a *complete* index is definitive (the symbol isn't
-        // there); against a still-warming one it's only "not yet". Distinguish
-        // them so a caller — agent or script — isn't misled into thinking the
-        // symbol is absent when the index simply hasn't reached it. `--no-wait`
-        // returns without blocking, so its miss is judged the same way — an
-        // incomplete index yields `warming` (exit 2, "retry"), not a false absence.
-        // Where nothing warms (a dir rq doesn't track) the live scan was whole.
-        let unfinished =
-            warming_ok && (asked.wait.is_none() || asked.warming()) && !asked.complete(store);
-        // A worktree that has moved since we indexed it makes this miss
-        // provisional too: the symbol may be in an edit the detached warm
-        // hasn't caught up with, as a just-added one is.
-        let incomplete = unfinished || edited;
+        let incomplete = edited || asked.unfinished(store);
         // so the retry lands on a better index
         fresh.leave_warm(store, &asked);
-        // A named scope that matched nothing is a different miss from a name
-        // that doesn't exist: re-run on the bare leaf to tell them apart, and
-        // say where the name actually lives. Only on the miss path, so a normal
-        // search never pays for it, and only a definitive one: while the index
-        // is incomplete, the scope asked for may be in a file not read yet.
-        let here_id = asked.checkout.map(|c| c.id);
-        let elsewhere = match asked.scope() {
-            _ if incomplete => None,
-            Scope::Nothing => None,
-            Scope::All => crate::search::scope_miss_owner(store, query, here_id, None, &asked.ctx),
-            Scope::Checkout(c) => {
-                crate::search::scope_miss_owner(store, query, here_id, Some(c), &asked.ctx)
-            }
-        };
-        if let (Some(cost), Some(root)) = (&live_scan, root) {
+        let miss = Miss::judge(store, &asked, scan.as_ref(), incomplete, interrupted);
+        if let (Some(cost), Some(root)) = (&scan, &asked.root) {
             note_live_scan(root, cost, false);
         }
-        // `-a` can't vouch for a checkout nothing has indexed, and warms only
-        // the one it runs in: name the others rather than calling it `warming`
-        let incomplete_roots = match asked.scope() {
-            Scope::All if !incomplete => store.incomplete_roots().unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        // how far this checkout's index got, as a provisional answer says;
-        // on a complete one, an edit it hasn't read
-        let continuing = warm_detach_enabled() && warming_ok;
-        let partial = incomplete
-            .then_some(here.as_deref())
-            .flatten()
-            .and_then(|r| warming_state(store, r, true, continuing));
-        let edited = incomplete && partial.is_none();
-        let warming = partial.or_else(|| {
-            edited
-                .then_some(here.as_deref())
-                .flatten()
-                .and_then(|r| edits_unread(store, r, true, continuing))
-        });
-        // A live scan stopped at its budget read only part of the dir: its
-        // miss is no more definitive than a partial index's. (A scan standing
-        // in for an index being built is `incomplete` already.)
-        let scan_cut = !warming_ok && !interrupted && live_scan.as_ref().is_some_and(|c| c.cut);
-        let warming = warming.or_else(|| {
-            scan_cut.then(|| crate::search::Warming {
-                read: live_scan.as_ref().map_or(0, |c| c.files as i64),
-                of: None,
-                interrupted: true,
-                phase: None,
-                phase_secs: None,
-                hint: SCAN_CUT_HINT.to_string(),
-            })
-        });
-        let verdict = if incomplete || scan_cut {
-            Verdict::Warming
-        } else {
-            Verdict::Miss
-        };
-        let code = no_match_code(
-            out,
-            args.echo,
-            interrupted,
-            verdict,
-            warming.as_ref(),
-            edited,
-            elsewhere.as_deref(),
-            &incomplete_roots,
-            scan_cut,
-        );
+        miss.report(args);
         // Counted after the answer, and only here: whether this was a
         // definitive miss or a not-ready one is only known on this path, and
         // counting them as one number overstates how often rq truly finds nothing.
         let _span = crate::profile::span("after: record usage");
-        record_usage(store, args, verdict, coverage, false);
-        return code;
+        record_usage(store, args, miss.verdict, asked.coverage, false);
+        return miss.verdict.into();
     }
 
-    // Live if any result the caller sees came from the scan; `hits` is
-    // already in its final order, so the first `want` are the ones shown.
-    let live = hits
-        .iter()
-        .take(want)
-        .any(|h| h.source == crate::search::Source::Live);
-    if let (Some(cost), Some(root)) = (&live_scan, root) {
+    // A filtered search reports what survived the filter — that's the set the
+    // caller asked about — counted before any cut.
+    if args.filters() {
+        found.total = found.hits.len();
+    }
+    // Live if any result the caller sees came from the scan; the hits are
+    // already in their final order, so the first `want` are the ones shown.
+    let live = (found.hits.iter().take(args.want)).any(|h| h.source == Source::Live);
+    if let (Some(cost), Some(root)) = (&scan, &asked.root) {
         note_live_scan(root, cost, live);
     }
 
     // A hit from a checkout still being indexed says how far the index got,
     // and a top match that isn't `settled` is no answer yet: it goes out as
     // `warming` (exit 2), its hits provisional (D52).
-    let continuing = (warm_detach_enabled() && warming_ok)
-        .then_some(here.as_deref())
-        .flatten();
-    // a live scan stands in for the index of a checkout rq is building
-    let scanned = here.as_deref().filter(|_| warming_ok);
-    disclose_warming(store, &mut hits, here.as_deref(), scanned, continuing);
-    let held_back = wait.held_back_by(store, &asked, hits.first());
-    let provisional = held_back.is_some();
-    let verdict = if provisional {
-        Verdict::Warming
-    } else {
-        Verdict::Hit
+    disclose_warming(store, &asked, &mut found.hits);
+    let held_back = wait.held_back_by(store, &asked, found.hits.first());
+    let verdict = match held_back {
+        Some(_) => Verdict::Warming,
+        None => Verdict::Hit,
     };
 
     // A process's first write can stall for milliseconds on a busy machine
     // (DECISIONS D13), so the ranked list counts itself once it has printed.
     // --open/--web leave by their own exit (--open `exec`s), so they count
     // here. Neither they nor --show act on a provisional match.
-    let opening = !provisional && (open || web);
+    let opening = held_back.is_none() && (args.open || args.web);
     if opening {
         let _span = crate::profile::span("record usage");
-        record_usage(store, args, verdict, coverage, live);
+        record_usage(store, args, verdict, asked.coverage, live);
     }
 
-    // Confidence first, while the runner-up is still in hand, then cut to the
-    // window the caller asked for — `--show`'s gate reads this, so measuring it
-    // over an already-truncated list made `-l 1` unconditionally confident.
-    attach_confidence(&mut hits);
+    // while the runner-up is still in hand: measured over an already-truncated
+    // list, `-l 1` read as unconditionally confident
+    attach_confidence(&mut found.hits);
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
-    let picks = if show && !provisional {
-        fresh.picks(args, &hits)
+    let picks = if args.show && held_back.is_none() {
+        fresh.picks(args, &found.hits)
     } else {
         Vec::new()
     };
-    let left_out = if picks.is_empty() {
-        Vec::new()
-    } else {
-        let mut exists = HashMap::new();
-        crate::search::left_out(&hits, &picks, |h| {
-            let Some(root) = h.root.as_deref() else {
-                return false;
-            };
-            let file = (root, h.file.as_str());
-            if exists.len() >= COUNTED_ON_DISK && !exists.contains_key(&file) {
-                return false;
-            }
-            !*exists.entry(file).or_insert_with(|| {
-                let path = std::path::Path::new(root).join(&h.file);
-                !matches!(path.try_exists(), Ok(false))
-            })
-        })
-    };
-    for hit in &mut hits {
-        if let Some(w) = &hit.warming {
-            hit.confidence = read_share_confidence(hit.confidence, w);
-        }
-    }
-    if picks.is_empty() {
-        hits.truncate(want);
-    } else {
-        let mut at = 0..;
-        hits.retain(|_| at.next().is_some_and(|i| picks.binary_search(&i).is_ok()));
-    }
-    let total = total.max(hits.len());
-    for hit in &mut hits {
-        hit.total = total;
-        if args.explain {
-            hit.explain = Some(
-                hit.features
-                    .iter()
-                    .map(|f| (f.name.to_string(), f.reported()))
-                    .collect(),
-            );
-        }
-    }
-
+    let left_out = left_out(&found.hits, &picks);
+    let mut hits = cut(args, found, &picks);
     // Attach each result's definition line (e.g. `def perform(refund)`) — shown
     // in text output and carried in JSON. Cheap: only the displayed results.
     // What `--show` prints has been read already.
-    let _signatures_span = crate::profile::span("signatures");
+    let signatures_span = crate::profile::span("signatures");
     if picks.is_empty() {
-        for hit in &mut hits {
-            hit.body = None;
-        }
         fresh.read_signatures(store, &mut hits);
     }
-    drop(_signatures_span);
+    drop(signatures_span);
 
     // --open/--web: pick the best match (prompting on a TTY with several) and
     // hand off to the editor or browser.
     // Returns before the normal print / warm-join — opening should be snappy,
     // and a launcher `exec`s.
     if opening {
-        if out == Output::Text
-            && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
-        {
-            eprintln!("{note}");
-        }
-        return finish_open(&hits, root, web).map_or_else(Outcome::from, |()| Outcome::Hit);
+        print_warming_note(&asked, &hits);
+        return finish_open(&hits, asked.root.as_deref(), args.web)
+            .map_or_else(Outcome::from, |()| Outcome::Hit);
     }
 
-    if let Some(by) = held_back.as_deref() {
-        let warming = warming_state(
-            store,
-            by,
-            Some(by) == here.as_deref(),
-            Some(by) == continuing,
-        );
-        if let Err(failed) = emit_provisional(args, &hits, warming.as_ref(), by, here.as_deref()) {
-            return failed.into();
-        }
+    let printed = if let Some(by) = held_back.as_deref() {
+        let warming = warming_state(store, &asked, by);
+        emit_provisional(args, &hits, warming.as_ref(), by, asked.here.as_deref())
     } else {
         let unprintable = fresh.unprintable();
         let printed = if picks.is_empty() {
-            render_hits(args, &hits, show && unprintable.is_none())
+            render_hits(args, &hits, args.show && unprintable.is_none())
         } else {
             show_definitions(args, &mut hits, &left_out)
         };
-        if let Err(failed) = printed {
-            return failed.into();
-        }
-        if out == Output::Text
-            && let Some(files) = unprintable
-        {
-            eprintln!("rq: nothing printed from {files}");
-        }
-        if out == Output::Text
-            && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
-        {
-            eprintln!("{note}");
-        }
+        printed.map(|()| {
+            if args.out == Output::Text
+                && let Some(files) = unprintable
+            {
+                eprintln!("rq: nothing printed from {files}");
+            }
+            print_warming_note(&asked, &hits);
+        })
+    };
+    if let Err(failed) = printed {
+        return failed.into();
     }
 
     // The budget's number. `total` adds the bookkeeping below, which runs
     // after results are out but still before the process exits.
     crate::profile::mark("first answer");
 
-    // Results are out; stop the in-process warm (it persists as it goes, so a
-    // cut pass keeps everything written) and join it — then hand whatever's left
-    // to a detached child, which finishes coverage with a budget no foreground
-    // query could afford. The shell only ever waits on the answer. Stopped
-    // before the bookkeeping below, which would otherwise queue behind the
-    // warm's writes while it kept parsing.
+    // Results are out; stop the in-process warm, then hand whatever's left to a
+    // detached child, which finishes coverage with a budget no foreground query
+    // could afford. The shell only ever waits on the answer. Stopped before the
+    // bookkeeping below, which would otherwise queue behind the warm's writes
+    // while it kept parsing.
     if wait.warms() {
         let _span = crate::profile::span("after: stop warm");
         wait.stop();
@@ -875,7 +698,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // Before the warm child is spawned below, whose own writes it would
     // otherwise queue behind.
     let span = crate::profile::span("after: record usage");
-    record_usage(store, args, verdict, coverage, live);
+    record_usage(store, args, verdict, asked.coverage, live);
     drop(span);
 
     // Collect the refresh started back at setup. It ran alongside the search
@@ -895,45 +718,88 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     verdict.into()
 }
 
+/// How many of the matches as good as those picked `--show` leaves out, by why;
+/// none when it picked none.
+fn left_out(hits: &[Hit], picks: &[usize]) -> Vec<(usize, &'static str)> {
+    if picks.is_empty() {
+        return Vec::new();
+    }
+    let mut exists = HashMap::new();
+    crate::search::left_out(hits, picks, |h| {
+        let Some(root) = h.root.as_deref() else {
+            return false;
+        };
+        let file = (root, h.file.as_str());
+        if exists.len() >= COUNTED_ON_DISK && !exists.contains_key(&file) {
+            return false;
+        }
+        !*exists.entry(file).or_insert_with(|| {
+            let path = std::path::Path::new(root).join(&h.file);
+            !matches!(path.try_exists(), Ok(false))
+        })
+    })
+}
+
+/// The hits to print: the `picks`, or with none the first `--limit`, each
+/// with the total it was cut from and what its index's coverage leaves of its
+/// confidence.
+fn cut(args: &SearchArgs, found: Matches, picks: &[usize]) -> Vec<Hit> {
+    let mut hits = found.hits;
+    for hit in &mut hits {
+        if let Some(w) = &hit.warming {
+            hit.confidence = read_share_confidence(hit.confidence, w);
+        }
+    }
+    if picks.is_empty() {
+        hits.truncate(args.want);
+    } else {
+        let mut at = 0..;
+        hits.retain(|_| at.next().is_some_and(|i| picks.binary_search(&i).is_ok()));
+    }
+    let total = found.total.max(hits.len());
+    for hit in &mut hits {
+        hit.total = total;
+        // read for a `--show` that then listed
+        if picks.is_empty() {
+            hit.body = None;
+        }
+        if args.explain {
+            hit.explain = Some(
+                hit.features
+                    .iter()
+                    .map(|f| (f.name.to_string(), f.reported()))
+                    .collect(),
+            );
+        }
+    }
+    hits
+}
+
 /// Mark each hit from a checkout that isn't fully indexed with how far its
-/// index got, which scales every candidate from it alike: a live hit too, from
-/// `scanned`, the checkout a live scan stood in for (D52). `continuing`: the
-/// checkout this rq leaves a warm behind for.
-fn disclose_warming(
-    store: &Store,
-    hits: &mut [crate::search::Hit],
-    here: Option<&str>,
-    scanned: Option<&str>,
-    continuing: Option<&str>,
-) {
+/// index got, which scales every candidate from it alike: a live hit too, when
+/// the scan stood in for the index of a checkout rq is building (D52).
+fn disclose_warming(store: &Store, asked: &Question, hits: &mut [Hit]) {
+    let scanned = asked.here.as_deref().filter(|_| asked.warms);
     let mut seen: HashMap<String, Option<crate::search::Warming>> = HashMap::new();
     for hit in hits.iter_mut() {
         let root = match hit.source {
-            crate::search::Source::Index => hit.root.as_deref(),
-            crate::search::Source::Live => scanned,
+            Source::Index => hit.root.as_deref(),
+            Source::Live => scanned,
         };
         let Some(root) = root else {
             continue;
         };
         hit.warming = seen
             .entry(root.to_string())
-            .or_insert_with(|| {
-                warming_state(store, root, Some(root) == here, Some(root) == continuing)
-            })
+            .or_insert_with(|| warming_state(store, asked, root))
             .clone();
     }
 }
 
 /// How far the index of the checkout at `root` has got, or `None` once it is
-/// complete. `here`: the checkout this search runs in, which `rq --index`
-/// alone names.
-fn warming_state(
-    store: &Store,
-    root: &str,
-    here: bool,
-    continuing: bool,
-) -> Option<crate::search::Warming> {
-    if store.coverage_status(root).ok().flatten() == Some(Coverage::Complete) {
+/// complete.
+fn warming_state(store: &Store, asked: &Question, root: &str) -> Option<crate::search::Warming> {
+    if is_complete_key(store, root) {
         return None;
     }
     // none yet: dropped, or never read, with no pass registered to fill it
@@ -943,21 +809,17 @@ fn warming_state(
         Some(c) => tree_span(store, root, c.id),
         None => crate::index::count_span_unheld(std::path::Path::new(root)).map(|s| s as i64),
     };
-    Some(warming_of(store, root, here, continuing, read, span))
+    Some(warming_of(store, asked, root, read, span))
 }
 
 /// The `warming` of a complete checkout a search still calls warming: edits
 /// since its index, which a warm has yet to read. It holds every file.
-fn edits_unread(
-    store: &Store,
-    root: &str,
-    here: bool,
-    continuing: bool,
-) -> Option<crate::search::Warming> {
+fn edits_unread(store: &Store, asked: &Question, root: &str) -> Option<crate::search::Warming> {
     let checkout = store.checkout(root).ok().flatten()?;
     let read = store.checkout_file_count(checkout.id).unwrap_or(0);
-    let mut warming = warming_of(store, root, here, continuing, read, Some(read));
+    let mut warming = warming_of(store, asked, root, read, Some(read));
     // as the text says it: an edit to read, not a tree to finish
+    let here = asked.here.as_deref() == Some(root);
     let index = index_command(root, here);
     warming.hint = if warming.interrupted {
         format!(
@@ -972,13 +834,13 @@ fn edits_unread(
 
 fn warming_of(
     store: &Store,
+    asked: &Question,
     root: &str,
-    here: bool,
-    continuing: bool,
     read: i64,
     span: Option<i64>,
 ) -> crate::search::Warming {
-    let interrupted = !continuing && !store.indexed_by_others(root);
+    let here = asked.here.as_deref() == Some(root);
+    let interrupted = !(here && asked.continuing()) && !store.indexed_by_others(root);
     let index = index_command(root, here);
     let hint = if interrupted {
         format!("{}: `{index}` finishes it", nothing_indexing(here))
@@ -1035,9 +897,18 @@ pub(super) fn index_command(root: &str, here: bool) -> String {
     }
 }
 
+/// Under a text answer, say when its top hit is from a partial index.
+fn print_warming_note(asked: &Question, hits: &[Hit]) {
+    if asked.args.out == Output::Text
+        && let Some(note) = (hits.first()).and_then(|h| warming_note(h, asked.here.as_deref()))
+    {
+        eprintln!("{note}");
+    }
+}
+
 /// The stderr line under a hit from a partial index: how far it got, and
 /// whether anything is still filling it.
-fn warming_note(hit: &crate::search::Hit, here: Option<&str>) -> Option<String> {
+fn warming_note(hit: &Hit, here: Option<&str>) -> Option<String> {
     let w = hit.warming.as_ref()?;
     let read = read_so_far(w);
     Some(if w.interrupted {
@@ -1100,7 +971,7 @@ pub(super) fn finishing_note(phase: Option<&str>, secs: Option<i64>) -> String {
 /// `warming` is how far `by`, the checkout holding the answer back, has got.
 fn emit_provisional(
     args: &SearchArgs,
-    hits: &[crate::search::Hit],
+    hits: &[Hit],
     warming: Option<&crate::search::Warming>,
     by: &str,
     here: Option<&str>,
@@ -1108,7 +979,7 @@ fn emit_provisional(
     // A miss's status object, keys in its order, around hits in a result's.
     #[derive(serde::Serialize)]
     struct Provisional<'a> {
-        provisional: &'a [crate::search::Hit],
+        provisional: &'a [Hit],
         query: &'a str,
         status: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1140,6 +1011,23 @@ fn emit_provisional(
             Ok(())
         }
     }
+}
+
+/// Scan the directory asked from in memory and blend in what that finds, where
+/// nothing persisted covers it: untracked, or a repo asked not to warm. `None`
+/// when the index covers it, or already has a good match in it — under `-a`,
+/// another checkout's exact match must not hide the definition beside you.
+fn scan_live(asked: &Question, identity: Option<&str>, found: &mut Matches) -> Option<LiveCost> {
+    let answered_here =
+        (found.hits.iter()).any(|h| strong(h) && h.root.is_some() && h.root == asked.here);
+    if answered_here || asked.coverage.is_some() {
+        return None;
+    }
+    let tree = crate::index::LiveTree::new(asked.root.as_deref()?, identity?.to_string());
+    let (tail, cost) = live_fallback(&tree, asked.args.query, asked.depth, &asked.ctx);
+    let reach = found.reach || tail.reach;
+    asked.blend(found, tail.hits, reach);
+    Some(cost)
 }
 
 /// Live in-memory scan of an untracked (non-git, never-indexed) dir: substring
@@ -1225,7 +1113,7 @@ fn note_live_scan(root: &std::path::Path, cost: &LiveCost, answered: bool) {
 
 /// A high-confidence name match: exact, prefix, or the constructor `Foo.new`
 /// names (not fuzzy/path-only).
-fn strong(h: &crate::search::Hit) -> bool {
+fn strong(h: &Hit) -> bool {
     h.features
         .iter()
         .any(|f| matches!(f.name, "exact" | "prefix" | "constructor"))
@@ -1239,7 +1127,7 @@ fn strong(h: &crate::search::Hit) -> bool {
 /// - scope: a qualified query (`Foo::Bar#baz`) that lands inside the named
 ///   scope keeps only the in-scope results; if none match, the others stay
 ///   (the definition may live elsewhere).
-fn apply_gates(query: &str, hits: &mut Vec<crate::search::Hit>) {
+fn apply_gates(query: &str, hits: &mut Vec<Hit>) {
     if hits.iter().any(strong) {
         hits.retain(strong);
     }
@@ -1267,112 +1155,193 @@ fn post_filter(
     }
 }
 
-/// Report a miss and pick its exit code. Structured callers get a reason, not
-/// a bare `[]`/empty: `warming` (retry — index incomplete), `interrupted` (a
-/// stopped block), or `no_match` (definitive). Text keeps its human message.
-/// Exit 2 = indeterminate (index incomplete), 1 = a definitive miss — both
-/// non-zero, so `rq … && …` still reads as "found something".
-#[allow(clippy::too_many_arguments)]
-fn no_match_code(
-    out: Output,
-    query: &str,
-    interrupted: bool,
-    // `Warming` when the index couldn't vouch for the miss
+/// A search that found nothing: whether that's final, and what else to say.
+struct Miss {
+    /// `Warming` when the index couldn't vouch for the miss.
     verdict: Verdict,
-    warming: Option<&crate::search::Warming>,
-    // the index is complete, but not of an edit since
+    interrupted: bool,
+    warming: Option<crate::search::Warming>,
+    /// The index is complete, but not of an edit since.
     edited: bool,
-    // Where the unqualified name *does* live, when a scope was named and
-    // nothing in it matched. "Not in that scope" and "no such name" are
-    // different answers and the second is the less useful one.
-    elsewhere: Option<&str>,
-    // checkouts `-a` read that aren't fully indexed, so the miss isn't theirs
-    incomplete_roots: &[String],
-    // a live scan stopped at its budget, so the miss isn't the dir's
+    /// Where the unqualified name *does* live, when a scope was named and
+    /// nothing in it matched. "Not in that scope" and "no such name" are
+    /// different answers and the second is the less useful one.
+    elsewhere: Option<String>,
+    /// Checkouts `-a` read that aren't fully indexed, so the miss isn't theirs.
+    incomplete_roots: Vec<String>,
+    /// A live scan stopped at its budget, so the miss isn't the dir's.
     scan_cut: bool,
-) -> Outcome {
-    let incomplete = verdict == Verdict::Warming;
-    // a miss's reason, where structured callers can act on more than the verdict
-    let status = if interrupted {
-        "interrupted"
-    } else if !incomplete && elsewhere.is_some() {
-        "scope_not_found"
-    } else {
-        verdict.status()
-    };
-    match out {
-        Output::Json | Output::Ndjson => {
-            // keys sorted, as a status object's are; `warming` in a result's order
-            #[derive(serde::Serialize)]
-            struct Miss<'a> {
-                #[serde(skip_serializing_if = "Option::is_none")]
-                found_in: Option<&'a str>,
-                #[serde(skip_serializing_if = "<[String]>::is_empty")]
-                incomplete: &'a [String],
-                query: &'a str,
-                status: &'a str,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                warming: Option<&'a crate::search::Warming>,
-            }
-            let obj = Miss {
-                found_in: elsewhere,
-                incomplete: incomplete_roots,
-                query,
-                status,
-                warming,
-            };
-            let _ = emit_json(out, &obj); // the exit code below carries the miss
+}
+
+impl Miss {
+    /// `incomplete`: the name may be in what the index has yet to read, an edit
+    /// included. A miss against a *complete* index is definitive (the symbol
+    /// isn't there); otherwise it's only "not yet". Distinguish them so a
+    /// caller — agent or script — isn't misled into thinking the symbol is
+    /// absent when the index simply hasn't reached it.
+    fn judge(
+        store: &Store,
+        asked: &Question,
+        scan: Option<&LiveCost>,
+        incomplete: bool,
+        interrupted: bool,
+    ) -> Miss {
+        // A named scope that matched nothing is a different miss from a name
+        // that doesn't exist: re-run on the bare leaf to tell them apart, and
+        // say where the name actually lives. Only on the miss path, so a normal
+        // search never pays for it, and only a definitive one: while the index
+        // is incomplete, the scope asked for may be in a file not read yet.
+        let owner = |only| {
+            let current = asked.checkout.map(|c| c.id);
+            crate::search::scope_miss_owner(store, asked.args.query, current, only, &asked.ctx)
+        };
+        let elsewhere = match asked.scope() {
+            _ if incomplete => None,
+            Scope::Nothing => None,
+            Scope::All => owner(None),
+            Scope::Checkout(c) => owner(Some(c)),
+        };
+        // `-a` can't vouch for a checkout nothing has indexed, and warms only
+        // the one it runs in: name the others rather than calling it `warming`
+        let incomplete_roots = match asked.scope() {
+            Scope::All if !incomplete => store.incomplete_roots().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        // how far this checkout's index got, as a provisional answer says;
+        // on a complete one, an edit it hasn't read
+        let here = asked.here.as_deref().filter(|_| incomplete);
+        let partial = here.and_then(|root| warming_state(store, asked, root));
+        let edited = incomplete && partial.is_none();
+        // A live scan stopped at its budget read only part of the dir: its
+        // miss is no more definitive than a partial index's. (A scan standing
+        // in for an index being built is `incomplete` already.)
+        let cut = scan.filter(|c| c.cut && !asked.warms && !interrupted);
+        let warming = partial
+            .or_else(|| here.and_then(|root| edits_unread(store, asked, root)))
+            .or_else(|| {
+                cut.map(|c| crate::search::Warming {
+                    read: c.files as i64,
+                    of: None,
+                    interrupted: true,
+                    phase: None,
+                    phase_secs: None,
+                    hint: SCAN_CUT_HINT.to_string(),
+                })
+            });
+        Miss {
+            verdict: if incomplete || cut.is_some() {
+                Verdict::Warming
+            } else {
+                Verdict::Miss
+            },
+            interrupted,
+            warming,
+            edited,
+            elsewhere,
+            incomplete_roots,
+            scan_cut: cut.is_some(),
         }
-        Output::Text if interrupted => {
-            eprintln!("rq: indexing interrupted — run again to finish")
-        }
-        Output::Text if scan_cut => {
-            eprintln!(
-                "rq: the live scan stopped at its budget — no match for {query:?} yet ({SCAN_CUT_HINT})"
-            )
-        }
-        Output::Text if incomplete => {
-            // a retry helps only while something is indexing
-            let nothing = warming.is_some_and(|w| w.interrupted);
-            let state = match (edited, nothing) {
-                (true, false) => "an edit isn't indexed yet".to_string(),
-                (true, true) => format!("an edit isn't indexed, and {}", nothing_indexing(true)),
-                (false, _) => {
-                    let state = if nothing {
-                        nothing_indexing(true)
-                    } else {
-                        "still indexing"
-                    };
-                    match warming {
-                        Some(w) => format!("{state} ({})", read_so_far(w)),
-                        None => state.to_string(),
-                    }
-                }
-            };
-            let next = match (nothing, edited) {
-                (true, true) => "`rq --index` reads it",
-                (true, false) => "`rq --index` finishes it",
-                (false, _) => "run again, or `rq --index` to finish",
-            };
-            eprintln!("rq: {state} — no match for {query:?} yet ({next})")
-        }
-        Output::Text if elsewhere.is_some() => eprintln!(
-            "rq: nothing matching {query:?} in that scope — the name is defined elsewhere: {}",
-            elsewhere.unwrap_or_default()
-        ),
-        Output::Text if !incomplete_roots.is_empty() => eprintln!(
-            "no matches for {query:?} in what's indexed; these checkouts aren't fully indexed (a search in one indexes it):\n  {}",
-            incomplete_roots.join("\n  ")
-        ),
-        Output::Text => eprintln!("no matches for {query:?}"),
     }
-    verdict.into()
+
+    /// Structured callers get a reason, not a bare `[]`/empty: `warming` (retry
+    /// — index incomplete), `interrupted` (a stopped block), or `no_match`
+    /// (definitive). Text keeps its human message.
+    fn report(&self, args: &SearchArgs) {
+        let Miss {
+            verdict,
+            interrupted,
+            edited,
+            scan_cut,
+            ..
+        } = *self;
+        let warming = self.warming.as_ref();
+        let elsewhere = self.elsewhere.as_deref();
+        let incomplete_roots = &self.incomplete_roots[..];
+        let (out, query) = (args.out, args.echo);
+        let incomplete = verdict == Verdict::Warming;
+        // a miss's reason, where structured callers can act on more than the verdict
+        let status = if interrupted {
+            "interrupted"
+        } else if !incomplete && elsewhere.is_some() {
+            "scope_not_found"
+        } else {
+            verdict.status()
+        };
+        match out {
+            Output::Json | Output::Ndjson => {
+                // keys sorted, as a status object's are; `warming` in a result's order
+                #[derive(serde::Serialize)]
+                struct Miss<'a> {
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    found_in: Option<&'a str>,
+                    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+                    incomplete: &'a [String],
+                    query: &'a str,
+                    status: &'a str,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    warming: Option<&'a crate::search::Warming>,
+                }
+                let obj = Miss {
+                    found_in: elsewhere,
+                    incomplete: incomplete_roots,
+                    query,
+                    status,
+                    warming,
+                };
+                let _ = emit_json(out, &obj); // the exit code below carries the miss
+            }
+            Output::Text if interrupted => {
+                eprintln!("rq: indexing interrupted — run again to finish")
+            }
+            Output::Text if scan_cut => {
+                eprintln!(
+                    "rq: the live scan stopped at its budget — no match for {query:?} yet ({SCAN_CUT_HINT})"
+                )
+            }
+            Output::Text if incomplete => {
+                // a retry helps only while something is indexing
+                let nothing = warming.is_some_and(|w| w.interrupted);
+                let state = match (edited, nothing) {
+                    (true, false) => "an edit isn't indexed yet".to_string(),
+                    (true, true) => {
+                        format!("an edit isn't indexed, and {}", nothing_indexing(true))
+                    }
+                    (false, _) => {
+                        let state = if nothing {
+                            nothing_indexing(true)
+                        } else {
+                            "still indexing"
+                        };
+                        match warming {
+                            Some(w) => format!("{state} ({})", read_so_far(w)),
+                            None => state.to_string(),
+                        }
+                    }
+                };
+                let next = match (nothing, edited) {
+                    (true, true) => "`rq --index` reads it",
+                    (true, false) => "`rq --index` finishes it",
+                    (false, _) => "run again, or `rq --index` to finish",
+                };
+                eprintln!("rq: {state} — no match for {query:?} yet ({next})")
+            }
+            Output::Text if elsewhere.is_some() => eprintln!(
+                "rq: nothing matching {query:?} in that scope — the name is defined elsewhere: {}",
+                elsewhere.unwrap_or_default()
+            ),
+            Output::Text if !incomplete_roots.is_empty() => eprintln!(
+                "no matches for {query:?} in what's indexed; these checkouts aren't fully indexed (a search in one indexes it):\n  {}",
+                incomplete_roots.join("\n  ")
+            ),
+            Output::Text => eprintln!("no matches for {query:?}"),
+        }
+    }
 }
 
 /// Normalized confidence per hit: match quality scaled by dominance over the
 /// other results (needs the whole ranked set). "Best other" is the top score —
 /// or the runner-up, for the top hit itself.
-pub(super) fn attach_confidence(hits: &mut [crate::search::Hit]) {
+pub(super) fn attach_confidence(hits: &mut [Hit]) {
     let (top, second) = hits.iter().fold((None::<f64>, None::<f64>), |(t, s), h| {
         if t.is_none_or(|t| h.score > t) {
             (Some(h.score), t)
@@ -1401,8 +1370,8 @@ const COUNTED_ON_DISK: usize = 300;
 /// the caller gave a number.
 pub(super) fn pick_shown(
     args: &SearchArgs,
-    hits: &[crate::search::Hit],
-    printable: impl Fn(&crate::search::Hit) -> bool,
+    hits: &[Hit],
+    printable: impl Fn(&Hit) -> bool,
 ) -> Vec<usize> {
     let mut picks = Vec::new();
     let mut most = args.want;

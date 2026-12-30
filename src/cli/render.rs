@@ -97,7 +97,7 @@ pub(super) fn clear_progress() {
 }
 
 /// One stream, many questions: a row tagged with the query it answers, the
-/// same way `no_match_code` already tags a miss.
+/// same way `Miss::report` tags a miss.
 #[derive(serde::Serialize)]
 struct Tagged<'a> {
     query: &'a str,
