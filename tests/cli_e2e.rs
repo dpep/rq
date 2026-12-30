@@ -6847,3 +6847,20 @@ fn rq_open_offers_the_picker_only_result_lines() {
         "{opened:?} for {picked:?}"
     );
 }
+
+#[test]
+fn a_migration_gives_way_to_its_own_checkout_only() {
+    let (dir, db) = scratch("support-across");
+    let (mine, theirs) = (dir.join("mine"), dir.join("theirs"));
+    fs::create_dir_all(mine.join("db/migrate")).unwrap();
+    fs::create_dir_all(theirs.join("lib")).unwrap();
+    let src = "class FillCarts\n  def up; end\nend\n";
+    fs::write(mine.join("db/migrate/20200102030405_fill_carts.rb"), src).unwrap();
+    fs::write(theirs.join("lib/fill_carts.rb"), src).unwrap();
+    for repo in [&mine, &theirs] {
+        git_init_commit(repo);
+        rq(&db, repo, &["--index"]);
+    }
+    let (_, out) = rq(&db, &mine, &["FillCarts", "-a", "-J"]);
+    assert!(top_file(&out).contains("db/migrate"), "{out}");
+}

@@ -778,18 +778,16 @@ fn edited(h: &Hit) -> f64 {
 }
 
 /// A benchmark, sample or migration gives way to a definition of the same name
-/// outside them, and to nothing else: `AddColor` still finds the migration
+/// outside them in its checkout, and to nothing else: `AddColor` still finds the migration
 /// before `AddColorJob` (D79).
 fn support_gives_way(hits: &mut [Hit]) {
     if !hits.iter().any(supports) {
         return;
     }
-    let product: HashSet<String> = hits
-        .iter()
-        .filter(|h| !secondary(h))
-        .map(|h| h.name.clone())
-        .collect();
-    for h in hits.iter_mut().filter(|h| product.contains(&h.name)) {
+    // in its own checkout: another repo's class isn't what a migration here copies
+    let of = |h: &Hit| (h.root.clone(), h.name.clone());
+    let product: HashSet<_> = hits.iter().filter(|h| !secondary(h)).map(of).collect();
+    for h in hits.iter_mut().filter(|h| product.contains(&of(h))) {
         let penalty = SUPPORT_PENALTY * score::match_quality(&h.features) + edited(h);
         set_support(h, -penalty);
     }
