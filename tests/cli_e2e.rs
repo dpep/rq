@@ -844,6 +844,33 @@ fn a_list_and_open_check_what_moves_up_too() {
     }
 }
 
+/// A change under the first look has the search look 64 further, and stop once
+/// a look finds nothing changed.
+#[test]
+fn a_change_is_looked_past_and_no_further_than_it_need_be() {
+    let (dir, db) = scratch("look-past");
+    let file = |n: usize| dir.join(format!("c{n:03}.rb"));
+    for n in 1..=100 {
+        let src = format!("class C{n:03}\n  def settle; end\nend\n");
+        fs::write(file(n), src).unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let total = |args: &[&str]| {
+        let args = [&["settle", "-l", "1", "-J"], args].concat();
+        let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        assert_eq!(code, 0, "{err}");
+        json(first_line(&out))["total"].as_u64().unwrap()
+    };
+    let forms = [&[][..], &["--show"], &["-k", "method"]];
+    fs::remove_file(file(100)).unwrap();
+    assert_eq!(forms.map(total), [100; 3], "nothing under the first look");
+    fs::remove_file(file(1)).unwrap();
+    assert_eq!(forms.map(total), [99; 3], "nothing in the 64 past it");
+    fs::remove_file(file(8)).unwrap();
+    assert_eq!(forms.map(total), [97; 3], "which has it look past those");
+}
+
 /// Confidence is over the runner-up, so one that's gone can't lower it: a cut
 /// to one match says what a reindex would.
 #[test]

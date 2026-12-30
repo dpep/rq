@@ -78,11 +78,11 @@ impl<'a> Fresh<'a> {
     /// Check what the first look didn't reach: what moved up in place of a hit
     /// that went is checked in turn, and `--show`'s [`Self::picks`] are read,
     /// where a body counts only when it's from the content the ranking read.
-    /// Else the search runs again. Each round after a change looks further ahead
-    /// than the last, so a branch switch under thousands of matches takes a few
-    /// searches, not one for each `--limit`.
+    /// Else the search runs again. Each change found has the next round look
+    /// further ahead, so a branch switch under thousands of matches takes a few
+    /// searches, not one for each `--limit`, and a round that finds none is the
+    /// last.
     pub(super) fn check_shown(&mut self, store: &mut Store, asked: &Question, found: &mut Matches) {
-        let mut ahead = 0;
         loop {
             let mut picks = Vec::new();
             if asked.args.show {
@@ -92,7 +92,7 @@ impl<'a> Fresh<'a> {
             // with none picked, the list prints; confidence is over the runner-up
             let listed = if picks.is_empty() { asked.args.want } else { 0 }.max(2);
             let next: Vec<_> = (picks.iter().map(|&i| &found.hits[i]))
-                .chain(found.hits.iter().take(listed.max(ahead)))
+                .chain(found.hits.iter().take(listed.max(self.on_disk.ahead)))
                 .filter(|h| !self.on_disk.checked(h))
                 // a list takes a live scan's rows as they were just read
                 .filter(|h| asked.args.show || h.source != crate::search::Source::Live)
@@ -100,15 +100,15 @@ impl<'a> Fresh<'a> {
             let outdated = if next.is_empty() {
                 match self.on_disk.read_bodies(store, &mut found.hits, &picks) {
                     Bodies::Read => return,
-                    Bodies::PickOthers => false,
+                    Bodies::PickOthers => {
+                        self.on_disk.look_further();
+                        false
+                    }
                     Bodies::Outdated => true,
                 }
             } else {
                 self.on_disk.revalidate(store, next)
             };
-            if outdated || !self.on_disk.unprintable.is_empty() {
-                ahead = ahead.saturating_mul(4).max(64);
-            }
             if outdated {
                 // the whole ranking, for the next round to look ahead in
                 self.search_again(store, asked, usize::MAX, found);
@@ -204,6 +204,8 @@ struct OnDisk {
     /// Another writer holds the index: nothing more is refreshed, rather than
     /// wait for it file after file.
     blocked: bool,
+    /// How far down the ranking to look, once something there had changed.
+    ahead: usize,
 }
 
 /// What reading the bodies of the matches picked came to.
@@ -227,6 +229,10 @@ impl OnDisk {
     /// Whether `hit` stands as the disk has it. One of no checkout does.
     fn checked(&self, hit: &crate::search::Hit) -> bool {
         Self::key(hit).is_none_or(|key| self.checked.contains(&key))
+    }
+
+    fn look_further(&mut self) {
+        self.ahead = self.ahead.saturating_mul(4).max(64);
     }
 
     fn stands(&self, hit: &crate::search::Hit) -> bool {
@@ -284,6 +290,9 @@ impl OnDisk {
                     crate::index::Refresh::Unchanged => {}
                 }
             }
+        }
+        if changed {
+            self.look_further();
         }
         changed
     }

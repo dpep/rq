@@ -5430,9 +5430,10 @@ it printed what had moved up unchecked: wrong lines after an edit, a bare headin
 delete.
 
 *The rule.* Check the files of what would print, pick again, and stop when every pick is
-from a checked file. After the first round each looks further down the ranking (64, 256,
-…), and a round's files are refreshed with one walk and one write. With 3,000 of 4,000
-matches renamed, `-l 1` takes about a second; one file at a time took 29.
+from a checked file. Each change found has the next round look further down the
+ranking (64, 256, …), and a round that finds none is the last. A round's files are refreshed
+with one walk and one write. With 3,000 of 4,000 matches renamed, `-l 1` takes about a
+second; one file at a time took 29.
 
 *The list, `--open` and `--web`* go by the same rounds, with the first `--limit` rows
 where `--show` has its picks. Those searches rank everything, not the window: a round can
