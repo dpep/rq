@@ -4892,6 +4892,24 @@ fn a_name_added_by_an_edit_is_never_a_definitive_miss() {
     assert_eq!(codes.last(), Some(&0), "{codes:?}");
 }
 
+#[test]
+fn a_batch_hands_a_moved_worktree_on_once() {
+    let (dir, db) = scratch("batch-warms-once");
+    fs::write(dir.join("a.rb"), "class Widget\nend\n").unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    fs::write(dir.join("a.rb"), "class Widget\n  def added; end\nend\n").unwrap();
+
+    let (args, env) = (["-J", "--no-wait", "-v"], [("RQ_WARM_DETACH", "wait")]);
+    let (code, _, err) = rq_full(&db, &dir, &args, &env, Some("Widget\nWidget\n"));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        err.matches("background warm (detached)").count(),
+        1,
+        "{err}"
+    );
+}
+
 /// The index can take an edit in while a miss asks whether the worktree moved:
 /// "nothing moved" then says the search is out of date, not that it was right.
 #[test]
