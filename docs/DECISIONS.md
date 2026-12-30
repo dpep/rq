@@ -5425,8 +5425,9 @@ matches renamed, `-l 1` takes about a second; one file at a time took 29.
 with that hash. "Checked" isn't enough: another rq, or the warm child, can index a new
 branch between this process's search and its check, and the file then reads as unchanged
 against rows that are already old. That printed wrong lines in 18 of 60 switches. On a
-mismatch the file is refreshed and the search runs again; the third time it is left out,
-and at once when another writer holds the index. `store.data_version()` would have said
+mismatch the index forgets the file's mtime, since an edit can keep it (`tar x`,
+`rsync -t`), so the file is read again and the search reruns; the third time it is left out,
+and at once when another writer holds the index or no pass would read the file. `store.data_version()` would have said
 that something was written, but not a file the index no longer follows (ignored since, or
 now a symlink), nor an edit between the check and the read.
 
@@ -5435,7 +5436,8 @@ can keep that moment's mtime once whole, so the empty read passed for current un
 next edit. The stat comes before the read, and a file empty and written in the last 100 ms
 isn't taken in: what the index holds stands, so the next search finds it and looks again. A
 file written in several chunks can be caught partway the same way; that isn't covered,
-since distrusting every fresh mtime made each edit read as not indexed yet.
+since distrusting every fresh mtime made each edit read as not indexed yet. The price: a
+file emptied on purpose still answers in the list for those 100 ms.
 
 *What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
 `stat` for each file left out, up to 300: on discourse's `initialize` all of them took
@@ -5446,7 +5448,7 @@ warm child as the list does.
 
 *Not covered:* the plain list, `--open` and `--web` still check only the first `--limit`
 (at least 2) and don't check what moves up; the list omits `signature` for a row whose
-file no longer matches. And a deleted file drops the whole match when
+file no longer matches, and the next one has it, since the mtime is forgotten there too. And a deleted file drops the whole match when
 it held the best of several folded declarations, until the index catches up.
 
 *Reverses if:* the rounds show up in `--profile` on an unchanged tree, where there should

@@ -773,6 +773,25 @@ impl Store {
             .optional()
     }
 
+    /// Forget these files' mtimes: their content isn't what the index holds,
+    /// whatever their mtimes say, so the next look at each reads it.
+    pub(crate) fn forget_mtimes<'a>(
+        &mut self,
+        checkout: i64,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for path in paths {
+            tx.prepare_cached(
+                "UPDATE checkout_files SET mtime = NULL WHERE checkout_id = ?1 AND path = ?2",
+            )?
+            .execute(params![checkout, path])?;
+        }
+        tx.commit()
+    }
+
     /// Record a file's current mtime without touching its symbols — for a file
     /// whose content was confirmed to be `content_hash` still. A no-op when
     /// another writer has stored other content since: stamped, that content

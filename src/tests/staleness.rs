@@ -158,7 +158,8 @@ fn refresh_remembers_a_touch_and_still_sees_the_next_edit() {
 fn a_file_read_as_it_was_being_rewritten_is_read_again() {
     let dir = Scratch::new("rewriting");
     let path = dir.join("a.rb");
-    let just_now = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    // within the test build's window for "a moment ago"
+    let just_now = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     let write = |source: &str, after: u64| {
         fs::write(&path, source).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
@@ -186,6 +187,31 @@ fn a_file_read_as_it_was_being_rewritten_is_read_again() {
     assert_eq!(refresh(), Refresh::Updated, "refreshed while empty");
 }
 
+/// Dated ahead, a file says nothing about when it was written.
+#[test]
+fn an_emptied_file_dated_ahead_drops_its_definitions() {
+    let dir = Scratch::new("emptied-ahead");
+    let path = dir.join("a.rb");
+    fs::write(&path, "class Alpha\nend\n").unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    index::index_path(&mut store, &dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let repo = store.checkout(&root.to_string_lossy()).unwrap().unwrap();
+
+    fs::write(&path, "").unwrap();
+    let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(ahead).unwrap();
+    let mut refresh = || index::refresh_file(&mut store, repo, &root, "a.rb").unwrap();
+    assert_eq!(refresh(), Refresh::Updated);
+    assert_eq!(refresh(), Refresh::Unchanged);
+    let ctx = search::Context::default();
+    let held = search::search(&store, "Alpha", None, None, &ctx, 5).unwrap();
+    assert!(held.hits.is_empty());
+    let stored = store.file_mtime(repo.id, "a.rb").unwrap().flatten();
+    assert!(stored.is_some(), "not read again on every pass");
+}
+
 #[test]
 fn refresh_leaves_a_file_an_ignore_rule_now_excludes() {
     let dir = Scratch::new("stale-ignored");
@@ -210,7 +236,7 @@ fn refresh_leaves_a_file_an_ignore_rule_now_excludes() {
         .unwrap();
     assert_eq!(
         index::refresh_file(&mut store, repo, &dir, "a.rb").unwrap(),
-        Refresh::Unchanged
+        Refresh::Unfollowed
     );
     let found = |q: &str| {
         !search::search(&store, q, None, None, &search::Context::default(), 5)

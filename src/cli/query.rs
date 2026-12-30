@@ -869,13 +869,13 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                 .filter(|h| !on_disk.checked(h))
                 .collect();
             let outdated = if next.is_empty() {
-                match on_disk.read_bodies(&mut hits, &picks) {
+                match on_disk.read_bodies(store, &mut hits, &picks) {
                     Bodies::Read => break,
                     Bodies::PickOthers => false,
                     Bodies::Outdated => true,
                 }
             } else {
-                ahead = (ahead * 4).max(64);
+                ahead = ahead.saturating_mul(4).max(64);
                 let gone = on_disk.gone.len();
                 let changed = on_disk.revalidate(store, next);
                 // the gates dropped what a hit now gone outranked
@@ -1140,7 +1140,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         for hit in &mut hits {
             hit.body = None;
         }
-        read_definitions(&mut hits, false);
+        on_disk.distrust(store, read_definitions(&mut hits, false));
     }
     drop(_signatures_span);
 
@@ -1958,6 +1958,8 @@ struct OnDisk {
     unprintable: HashMap<(String, String), &'static str>,
     /// How often each held other content than the index's rows for it.
     outdated: HashMap<(String, String), u8>,
+    /// Those that changed and that no pass reads now, so asking again is no use.
+    unfollowed: HashSet<(String, String)>,
     /// Another writer holds the index: nothing more is refreshed, rather than
     /// wait for it file after file.
     blocked: bool,
@@ -2022,6 +2024,9 @@ impl OnDisk {
                     crate::index::Refresh::Missing => {
                         self.gone.insert((root.clone(), file));
                     }
+                    crate::index::Refresh::Unfollowed => {
+                        self.unfollowed.insert((root.clone(), file));
+                    }
                     crate::index::Refresh::Unchanged => {}
                 }
             }
@@ -2031,12 +2036,19 @@ impl OnDisk {
 
     /// Fill in the bodies of `picks`, where their files are as the ranking has
     /// them.
-    fn read_bodies(&mut self, hits: &mut [crate::search::Hit], picks: &[usize]) -> Bodies {
+    fn read_bodies(
+        &mut self,
+        store: &mut Store,
+        hits: &mut [crate::search::Hit],
+        picks: &[usize],
+    ) -> Bodies {
         let picked = (hits.iter_mut().enumerate())
             .filter(|(i, _)| picks.binary_search(i).is_ok())
             .map(|(_, h)| h);
         let mut then = Bodies::Read;
-        for (file, why) in read_definitions(picked, true) {
+        let without = read_definitions(picked, true);
+        self.distrust(store, without.iter().cloned());
+        for (file, why) in without {
             let why = match why {
                 NoText::Unreadable => "unreadable",
                 NoText::Gone => {
@@ -2047,7 +2059,8 @@ impl OnDisk {
                 NoText::Changed => {
                     let tries = self.outdated.entry(file.clone()).or_default();
                     *tries += 1;
-                    if *tries < OUTDATED_TRIES && !self.blocked {
+                    if *tries < OUTDATED_TRIES && !self.blocked && !self.unfollowed.contains(&file)
+                    {
                         self.checked.remove(&file);
                         then = Bodies::Outdated;
                         continue;
@@ -2061,6 +2074,29 @@ impl OnDisk {
             }
         }
         then
+    }
+
+    /// Have the files found to hold other content than the index's read again
+    /// at the next look, even where an edit kept the mtime the index has.
+    fn distrust(
+        &mut self,
+        store: &mut Store,
+        without: impl IntoIterator<Item = ((String, String), NoText)>,
+    ) {
+        let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
+        for (file, why) in without {
+            if why == NoText::Changed && !self.blocked && !self.unfollowed.contains(&file) {
+                by_root.entry(file.0).or_default().push(file.1);
+            }
+        }
+        for (root, files) in by_root {
+            if let Some(checkout) = store.checkout(&root).ok().flatten()
+                && let Err(e) = store.forget_mtimes(checkout.id, files.iter().map(String::as_str))
+            {
+                crate::trace!("{} mtime(s) not forgotten: {e}", files.len());
+                self.blocked = true;
+            }
+        }
     }
 
     /// Drop the hits in files found deleted, and take them off `total`.
@@ -2124,7 +2160,7 @@ mod tests {
         // checked before the file moved on: reading it says to search again
         let mut on_disk = super::OnDisk::default();
         on_disk.checked.extend(super::OnDisk::key(&held[0]));
-        let read = on_disk.read_bodies(&mut held, &[0]);
+        let read = on_disk.read_bodies(&mut ours, &mut held, &[0]);
         assert!(matches!(read, super::Bodies::Outdated));
         assert!(!on_disk.checked(&held[0]));
         assert_eq!(

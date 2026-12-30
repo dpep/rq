@@ -35,7 +35,8 @@ and aren't listed; see `git log` for those.
 - **`--show` prints a definition only from the content its line numbers came from.** After
   an edit, rename or delete, a branch switch, or with several rq running at once, it could
   print the wrong lines, or a heading with nothing under it. It now searches again when a
-  file has changed.
+  file has changed, even if the edit kept the file's modification time, as `tar x` and
+  `rsync -t` do.
 - **A file rq read while it was being rewritten isn't taken for an empty one.** Its
   definitions could stay missing until the next edit.
 - **Deleted files stay out of the list while another process is writing the index.**

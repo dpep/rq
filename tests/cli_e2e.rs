@@ -920,6 +920,66 @@ fn show_prints_nothing_from_a_file_the_index_no_longer_follows() {
     }
 }
 
+/// `tar x`, `rsync -t` and `cp -p` write new content under the old mtime.
+#[test]
+fn an_edit_that_keeps_the_mtime_is_read_once_its_content_is_seen() {
+    let product = "class Account\n  def settle_up\n    :old\n  end\nend\n";
+    let helper = "class AccountTest\n  def settle_up\n    :helper\n  end\nend\n";
+    for ask in [
+        &["--show", "settle_up"][..],
+        &["--show", "settle_up", "-l", "1"],
+    ] {
+        let (dir, db) = scratch("kept-mtime");
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::create_dir_all(dir.join("test")).unwrap();
+        let path = dir.join("app/account.rb");
+        fs::write(&path, product).unwrap();
+        fs::write(dir.join("test/account_test.rb"), helper).unwrap();
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        let edit = |source: String| {
+            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+            fs::write(&path, source).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(mtime).unwrap();
+        };
+
+        edit(format!("# a\n# b\n{}", product.replace(":old", ":new")));
+        let (code, out, err) = rq_full(&db, &dir, ask, &NO_CHILD, None);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains(":new") && !out.contains(":helper"), "{out}");
+        assert!(!err.contains("changed since"), "{err}");
+
+        // the list prints no line of the old content, and the next has the new
+        edit(product.replace("settle_up", "settle_up(now)"));
+        let list = ["settle_up", "-J"];
+        rq_full(&db, &dir, &list, &NO_CHILD, None);
+        let (_, out, _) = rq_full(&db, &dir, &list, &NO_CHILD, None);
+        assert!(out.contains("def settle_up(now)"), "{out}");
+    }
+}
+
+#[test]
+fn show_does_not_search_again_for_each_file_no_pass_reads() {
+    let (dir, db) = scratch("many-unfollowed");
+    let settle = |n: u8| format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
+    for n in 1..=20 {
+        fs::write(dir.join(format!("c{n}.rb")), settle(n)).unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    for n in 1..=20 {
+        fs::write(dir.join(format!("c{n}.rb")), format!("# a\n{}", settle(n))).unwrap();
+    }
+    fs::write(dir.join(".gitignore"), "*.rb\n").unwrap();
+
+    let args = ["--show", "settle", "-l", "1", "-v"];
+    let (_, _, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    assert!(err.contains("and 17 more"), "{err}");
+    let searches = err.matches("search \"settle\": recall").count();
+    assert!((1..=2).contains(&searches), "{searches}: {err}");
+}
+
 #[test]
 fn a_locked_index_still_leaves_deleted_files_out() {
     let (dir, db) = scratch("locked-refresh");

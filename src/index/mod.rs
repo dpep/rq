@@ -1993,6 +1993,9 @@ pub(crate) enum Refresh {
     /// File changed, and the index couldn't take it in: another writer holds
     /// the database.
     Unwritten,
+    /// File changed, but no pass would read it now (ignored since, or a link),
+    /// so the index keeps what it has.
+    Unfollowed,
     /// Gone from a root that's there (a branch switch deleted it): kept in the
     /// index all the same, for a pass to reconcile, but no answer now.
     Missing,
@@ -2540,7 +2543,11 @@ pub(crate) fn refresh_files(
     let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
     let mut updated = Vec::new();
     for (i, rel, stat) in moved {
-        if stat.is_some() && reached.get(rel).is_none() || stat.as_ref().is_some_and(just_emptied) {
+        if stat.is_some() && reached.get(rel).is_none() {
+            outcomes[i] = Refresh::Unfollowed;
+            continue;
+        }
+        if stat.as_ref().is_some_and(just_emptied) {
             continue;
         }
         let path = root.join(rel);
@@ -2745,10 +2752,11 @@ fn file_mtime(path: &Path) -> Option<i64> {
 /// index has of it stands, so the next search finds it and looks again; new to
 /// the index, it's held without an mtime, which reads it again too.
 fn just_emptied(meta: &std::fs::Metadata) -> bool {
-    const WRITING: i64 = 100_000_000; // ns
+    // in ns; a test dates a file into it, however slow the machine
+    const WRITING: i64 = if cfg!(test) { 3600 } else { 1 } * 100_000_000;
     let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_nanos() as i64);
-    meta.len() == 0 && mtime_of(meta).is_some_and(|mtime| now - mtime < WRITING)
+    meta.len() == 0 && mtime_of(meta).is_some_and(|mtime| (0..WRITING).contains(&(now - mtime)))
 }
 
 fn mtime_of(meta: &std::fs::Metadata) -> Option<i64> {
