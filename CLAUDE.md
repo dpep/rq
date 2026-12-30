@@ -131,6 +131,12 @@ Before committing: `cargo fmt && cargo clippy --all-targets && cargo test`.
   10 ([docs/RECALL.md](docs/RECALL.md)). It is outside `cargo test`
   and CI (network, minutes), so run it by hand and cite its numbers in the
   decision.
+- **A refactor of the search path also runs `script/diff/run.py BASE NEW`** (add
+  `--quick` for a sample), two release builds asked the same things over real repos
+  and over edited, deleted and renamed files: output, exit codes, usage rows and the
+  index left behind should match. Outside `cargo test` and CI, as it reads the
+  checkouts under `~/code/lib` that `corpora.py` names. Trace each difference to an
+  intended change.
 
 ## Adding a language plugin
 
