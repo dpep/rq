@@ -15,6 +15,7 @@ use crate::store::{Checkout, Coverage, Store};
 
 mod admin;
 mod args;
+mod fresh;
 mod open;
 mod output;
 mod query;
@@ -26,6 +27,7 @@ mod warm;
 
 use admin::*;
 use args::*;
+use fresh::*;
 use open::*;
 use output::*;
 use query::*;

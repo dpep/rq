@@ -233,7 +233,12 @@ impl<'a> Question<'a> {
     /// Whether `root` was still being indexed when asked: a search that may
     /// wait warms it before answering.
     pub(super) fn warming(&self) -> bool {
-        self.warms && self.coverage != Some(Coverage::Complete)
+        self.warms && !self.indexed()
+    }
+
+    /// Whether `root` was fully indexed when asked.
+    pub(super) fn indexed(&self) -> bool {
+        self.coverage == Some(Coverage::Complete)
     }
 
     /// Whether `root` is fully indexed now.
@@ -259,7 +264,7 @@ impl<'a> Question<'a> {
 
     /// Replace what the index gave `found` with what it holds now, keeping
     /// what a live scan did. A search that fails leaves `found` be.
-    fn search_again(&self, store: &Store, found: &mut Matches) {
+    pub(super) fn search_again(&self, store: &Store, found: &mut Matches) {
         let Ok(again) = self.search(store) else {
             return;
         };
@@ -283,7 +288,7 @@ impl<'a> Question<'a> {
 
     /// Keep the hits the caller would see: past the gates, and by `--path`,
     /// `--kind` and `--lang`.
-    fn narrow(&self, hits: &mut Vec<crate::search::Hit>) {
+    pub(super) fn narrow(&self, hits: &mut Vec<crate::search::Hit>) {
         apply_gates(self.args.query, hits);
         hits.retain(|h| self.ctx.filter.keeps(h));
     }
@@ -511,44 +516,6 @@ pub(super) fn cmd_show_each(
     ExitCode::from(outcome.expect("several names"))
 }
 
-/// Bring a batch's index up to its worktree: ask whether the worktree moved
-/// since it was indexed, and warm a cold or edited repo to completion before
-/// the next answer, so a page of misses never means only "not indexed yet".
-/// `--no-wait` leaves the warm to a detached child, and its misses say
-/// `warming`. Returns how long the worktree check took, which paces the next.
-fn freshen(session: &mut Session, cli: &Cli) -> Duration {
-    let started = std::time::Instant::now();
-    let Some(here) = session.here.as_mut().filter(|h| h.warms()) else {
-        return started.elapsed();
-    };
-    // a detached warm may have finished the repo since the last line
-    here.refresh(&session.store);
-    let mut moved = false;
-    if here.coverage == Some(Coverage::Complete) {
-        let store = &session.store;
-        let head = here
-            .checkout
-            .and_then(|c| store.indexed_head(c.id).ok().flatten());
-        moved = worktree_moved(store, &here.root, head.as_deref());
-        session.moved = Some(moved);
-        if moved && cli.no_wait {
-            spawn_detached_warm(&here.root);
-        }
-    }
-    // the check's own cost paces the next one; a warm's would hide edits for as long
-    let checked = started.elapsed();
-    if !cli.no_wait && (here.coverage != Some(Coverage::Complete) || moved) {
-        let budget = cli.wait.unwrap_or_else(wait_budget);
-        crate::trace!("batch: warming the index before the next answer");
-        let active = &session.active_paths;
-        let _ = crate::index::index_budgeted(&mut session.store, &here.root, active, budget, None);
-        here.refresh(&session.store);
-        // the index has just caught up with the worktree
-        session.moved = Some(false);
-    }
-    checked
-}
-
 pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let &SearchArgs {
         query,
@@ -584,29 +551,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let warming_ok = asked.warms;
     let warm_span = crate::profile::span("setup: warm decision");
 
-    let was_warming = coverage != Some(Coverage::Complete);
-
-    // On a complete repo the only question left is whether the worktree moved
-    // since it was indexed — and answering it forks `git status`, which on a
-    // large worktree is most of a query's cost. It decides nothing this answer
-    // depends on: with `was_warming` false, `block` and `polling` below are
-    // false too, the search reads the committed index, and `revalidate_top`
-    // guarantees the freshness of what we print. So start it alongside the
-    // search and collect it in `settle_warm` once results are out.
-    //
-    // A still-warming repo never ran this check at all — the `||` short-circuit
-    // saw to that — so its path here is unchanged.
-    let indexed_head = (!was_warming)
-        .then(|| {
-            asked
-                .checkout
-                .and_then(|c| store.indexed_head(c.id).ok().flatten())
-        })
-        .flatten();
-    let staleness = (!was_warming && warming_ok)
-        .then_some(root)
-        .flatten()
-        .map(|c| Staleness(c.to_path_buf(), indexed_head));
+    let mut fresh = Fresh::new(store, &asked, moved);
     let mut wait = Wait::begin(store, &asked, active_paths);
     crate::trace!(
         "setup (open + repo detect + warm decision): {} ms",
@@ -636,16 +581,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // Captured before we self-cancel below, so it reflects only a *user's* Ctrl-C.
     let interrupted = stopped();
 
-    // Staleness: revalidate the files behind the top hits; re-rank once if changed.
-    let mut on_disk = OnDisk::default();
-    if on_disk.revalidate(store, found.hits.iter().take(asked.top)) {
-        asked.search_again(store, &mut found);
-    }
-
-    // A file gone from disk since its index (a branch switch deleted it) is
-    // no answer. Only dropped from this one: revalidation never forgets on a
-    // failed read, and the warm the switch sets off reconciles the index.
-    on_disk.drop_gone(&mut found);
+    fresh.check_top(store, &asked, &mut found);
 
     // Untracked non-git dir — nothing persisted, no warmer running — so scan it
     // live in-memory (substring, then fuzzy) and blend with whatever the index
@@ -669,62 +605,11 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         live_scan = Some(cost);
     }
 
-    // What moved up in place of a hit that went is checked in turn, and what
-    // `--show` picks is read: a body counts only when it's from the content
-    // the ranking read ([`read_definitions`]), else the search runs again.
-    // Each round looks further ahead than the last, so a branch switch under
-    // thousands of matches takes a few searches, not one for each `limit`.
-    if show {
-        let mut ahead = 0;
-        loop {
-            on_disk.drop_gone(&mut found);
-            asked.narrow(&mut found.hits);
-            attach_confidence(&mut found.hits);
-            let picks = pick_shown(args, &found.hits, &on_disk.unprintable);
-            // with none picked, the list prints
-            let listed = if picks.is_empty() { want } else { 0 };
-            let next: Vec<_> = (picks.iter().map(|&i| &found.hits[i]))
-                .chain(found.hits.iter().take(listed.max(ahead)))
-                .filter(|h| !on_disk.checked(h))
-                .collect();
-            let outdated = if next.is_empty() {
-                match on_disk.read_bodies(store, &mut found.hits, &picks) {
-                    Bodies::Read => break,
-                    Bodies::PickOthers => false,
-                    Bodies::Outdated => true,
-                }
-            } else {
-                ahead = ahead.saturating_mul(4).max(64);
-                let gone = on_disk.gone.len();
-                let changed = on_disk.revalidate(store, next);
-                // the gates dropped what a hit now gone outranked
-                changed || on_disk.gone.len() > gone
-            };
-            if outdated {
-                asked.search_again(store, &mut found);
-            }
-        }
-    }
-
-    // A miss on a complete repo is provisional while its worktree has moved
-    // since the index. Settled here, before a last search: asked after it, a
-    // warm's commit landing in between read as "nothing moved" and turned a
-    // name on disk into a definitive miss.
-    if moved.is_none()
-        && let Some(Staleness(r, head)) = &staleness
-        && asked.shown(&found.hits).is_empty()
-    {
-        let still = worktree_moved(store, r, head.as_deref());
-        *moved = Some(still);
-        if still {
-            spawn_detached_warm(r);
-        } else {
-            asked.search_again(store, &mut found);
-        }
-    }
-
-    on_disk.drop_gone(&mut found);
     asked.narrow(&mut found.hits);
+    if show {
+        fresh.read_shown(store, &asked, &mut found);
+    }
+    let edited = found.hits.is_empty() && fresh.settle_miss(store, &asked, &mut found);
     let Matches {
         mut hits, total, ..
     } = found;
@@ -742,26 +627,14 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         // returns without blocking, so its miss is judged the same way — an
         // incomplete index yields `warming` (exit 2, "retry"), not a false absence.
         // Where nothing warms (a dir rq doesn't track) the live scan was whole.
-        let mut incomplete =
+        let unfinished =
             warming_ok && (asked.wait.is_none() || asked.warming()) && !asked.complete(store);
-        // a "not yet" miss leaves work behind — reindex an edited worktree and
-        // let a detached child keep warming, so the retry lands on a better
-        // index. This is the path a just-added symbol takes, so it has to do
-        // the same settling the render path does.
         // A worktree that has moved since we indexed it makes this miss
-        // provisional, not definitive: the symbol may be in an edit the
-        // detached warm hasn't caught up with. Say "warming" (exit 2, retry)
-        // rather than "no match" (exit 1, absent) — a just-added symbol is
-        // exactly this case, and a confident no is the wrong answer to it.
-        incomplete |= settle_warm(
-            store,
-            staleness,
-            moved,
-            false,
-            was_warming,
-            warming_ok,
-            root,
-        );
+        // provisional too: the symbol may be in an edit the detached warm
+        // hasn't caught up with, as a just-added one is.
+        let incomplete = unfinished || edited;
+        // so the retry lands on a better index
+        fresh.leave_warm(store, &asked);
         // A named scope that matched nothing is a different miss from a name
         // that doesn't exist: re-run on the bare leaf to tell them apart, and
         // say where the name actually lives. Only on the miss path, so a normal
@@ -881,7 +754,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
     let picks = if show && !provisional {
-        pick_shown(args, &hits, &on_disk.unprintable)
+        fresh.picks(args, &hits)
     } else {
         Vec::new()
     };
@@ -935,7 +808,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         for hit in &mut hits {
             hit.body = None;
         }
-        on_disk.distrust(store, read_definitions(&mut hits, false));
+        fresh.read_signatures(store, &mut hits);
     }
     drop(_signatures_span);
 
@@ -963,25 +836,19 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
             return failed.into();
         }
     } else {
+        let unprintable = fresh.unprintable();
         let printed = if picks.is_empty() {
-            render_hits(args, &hits, show && on_disk.unprintable.is_empty())
+            render_hits(args, &hits, show && unprintable.is_none())
         } else {
             show_definitions(args, &mut hits, &left_out)
         };
         if let Err(failed) = printed {
             return failed.into();
         }
-        if out == Output::Text && !on_disk.unprintable.is_empty() {
-            let mut files: Vec<String> = (on_disk.unprintable.iter())
-                .map(|((_, file), why)| format!("{file} ({why})"))
-                .collect();
-            files.sort_unstable();
-            let named = files[..files.len().min(3)].join(", ");
-            let rest = match files.len().saturating_sub(3) {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
-            eprintln!("rq: nothing printed from {named}{rest}");
+        if out == Output::Text
+            && let Some(files) = unprintable
+        {
+            eprintln!("rq: nothing printed from {files}");
         }
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
@@ -1022,7 +889,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         refresh.store(store);
     }
 
-    let _ = settle_warm(store, staleness, moved, true, was_warming, warming_ok, root);
+    fresh.leave_warm(store, &asked);
 
     // "no answer yet" (2), whether nothing matched or nothing settled
     verdict.into()
@@ -1505,7 +1372,7 @@ fn no_match_code(
 /// Normalized confidence per hit: match quality scaled by dominance over the
 /// other results (needs the whole ranked set). "Best other" is the top score —
 /// or the runner-up, for the top hit itself.
-fn attach_confidence(hits: &mut [crate::search::Hit]) {
+pub(super) fn attach_confidence(hits: &mut [crate::search::Hit]) {
     let (top, second) = hits.iter().fold((None::<f64>, None::<f64>), |(t, s), h| {
         if t.is_none_or(|t| h.score > t) {
             (Some(h.score), t)
@@ -1529,176 +1396,13 @@ fn attach_confidence(hits: &mut [crate::search::Hit]) {
 /// each, which over the thousands holding an `initialize` is felt.
 const COUNTED_ON_DISK: usize = 300;
 
-/// What a search has checked its hits against the disk for.
-#[derive(Default)]
-struct OnDisk {
-    /// The files read, by checkout root and path in it.
-    checked: HashSet<(String, String)>,
-    /// Those of them deleted since the index read them.
-    gone: HashSet<(String, String)>,
-    /// Those `--show` would print from and can't, and why.
-    unprintable: HashMap<(String, String), &'static str>,
-    /// How often each held other content than the index's rows for it.
-    outdated: HashMap<(String, String), u8>,
-    /// Those that changed and that no pass reads now, so asking again is no use.
-    unfollowed: HashSet<(String, String)>,
-    /// Another writer holds the index: nothing more is refreshed, rather than
-    /// wait for it file after file.
-    blocked: bool,
-}
-
-/// What reading the bodies of the matches picked came to.
-enum Bodies {
-    Read,
-    /// Some file can't be printed from: pick without it.
-    PickOthers,
-    /// Some file isn't as the ranking has it: search again.
-    Outdated,
-}
-
-/// How many times `--show` searches again for a file whose content isn't what
-/// its rows were read from, before it leaves the file out.
-const OUTDATED_TRIES: u8 = 3;
-
-impl OnDisk {
-    fn key(hit: &crate::search::Hit) -> Option<(String, String)> {
-        Some((hit.root.clone()?, hit.file.clone()))
-    }
-
-    /// Whether `hit` stands as the disk has it. One of no checkout does.
-    fn checked(&self, hit: &crate::search::Hit) -> bool {
-        Self::key(hit).is_none_or(|key| self.checked.contains(&key))
-    }
-
-    /// Revalidate the files behind `hits` against disk — each in the checkout
-    /// it was read from, and once — refreshing any that changed, and noting
-    /// any deleted since. Returns true if anything changed (so the caller
-    /// re-runs the search).
-    fn revalidate<'a>(
-        &mut self,
-        store: &mut Store,
-        hits: impl IntoIterator<Item = &'a crate::search::Hit>,
-    ) -> bool {
-        let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
-        for (root, file) in hits.into_iter().filter_map(Self::key) {
-            if self.checked.insert((root.clone(), file.clone())) && !self.blocked {
-                by_root.entry(root).or_default().push(file);
-            }
-        }
-        let mut changed = false;
-        for (root, files) in by_root {
-            let Some(checkout) = store.checkout(&root).ok().flatten() else {
-                continue; // live rows: nothing stored to refresh
-            };
-            let at = std::path::Path::new(&root);
-            let rels: Vec<&str> = files.iter().map(String::as_str).collect();
-            let Ok(outcomes) = crate::index::refresh_files(store, checkout, at, &rels) else {
-                continue;
-            };
-            for (file, outcome) in files.into_iter().zip(outcomes) {
-                match outcome {
-                    crate::index::Refresh::Updated => changed = true,
-                    // the other writer may have read it in
-                    crate::index::Refresh::Unwritten => {
-                        self.blocked = true;
-                        changed = true;
-                    }
-                    crate::index::Refresh::Missing => {
-                        self.gone.insert((root.clone(), file));
-                    }
-                    crate::index::Refresh::Unfollowed => {
-                        self.unfollowed.insert((root.clone(), file));
-                    }
-                    crate::index::Refresh::Unchanged => {}
-                }
-            }
-        }
-        changed
-    }
-
-    /// Fill in the bodies of `picks`, where their files are as the ranking has
-    /// them.
-    fn read_bodies(
-        &mut self,
-        store: &mut Store,
-        hits: &mut [crate::search::Hit],
-        picks: &[usize],
-    ) -> Bodies {
-        let picked = (hits.iter_mut().enumerate())
-            .filter(|(i, _)| picks.binary_search(i).is_ok())
-            .map(|(_, h)| h);
-        let mut then = Bodies::Read;
-        let without = read_definitions(picked, true);
-        self.distrust(store, without.iter().cloned());
-        for (file, why) in without {
-            let why = match why {
-                NoText::Unreadable => "unreadable",
-                NoText::Gone => {
-                    self.gone.insert(file);
-                    then = Bodies::Outdated;
-                    continue;
-                }
-                NoText::Changed => {
-                    let tries = self.outdated.entry(file.clone()).or_default();
-                    *tries += 1;
-                    if *tries < OUTDATED_TRIES && !self.blocked && !self.unfollowed.contains(&file)
-                    {
-                        self.checked.remove(&file);
-                        then = Bodies::Outdated;
-                        continue;
-                    }
-                    "changed since rq indexed it"
-                }
-            };
-            self.unprintable.insert(file, why);
-            if matches!(then, Bodies::Read) {
-                then = Bodies::PickOthers;
-            }
-        }
-        then
-    }
-
-    /// Have the files found to hold other content than the index's read again
-    /// at the next look, even where an edit kept the mtime the index has.
-    fn distrust(
-        &mut self,
-        store: &mut Store,
-        without: impl IntoIterator<Item = ((String, String), NoText)>,
-    ) {
-        let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
-        for (file, why) in without {
-            if why == NoText::Changed && !self.blocked && !self.unfollowed.contains(&file) {
-                by_root.entry(file.0).or_default().push(file.1);
-            }
-        }
-        for (root, files) in by_root {
-            if let Some(checkout) = store.checkout(&root).ok().flatten()
-                && let Err(e) = store.forget_mtimes(checkout.id, files.iter().map(String::as_str))
-            {
-                crate::trace!("{} mtime(s) not forgotten: {e}", files.len());
-                self.blocked = true;
-            }
-        }
-    }
-
-    /// Drop the hits in files found deleted, and take them off the total.
-    fn drop_gone(&self, found: &mut Matches) {
-        if self.gone.is_empty() {
-            return;
-        }
-        let before = found.hits.len();
-        (found.hits).retain(|h| Self::key(h).is_none_or(|key| !self.gone.contains(&key)));
-        found.total = found.total.saturating_sub(before - found.hits.len());
-    }
-}
-
 /// Which of `hits`, ranked, `--show` prints in full; none means it lists them.
-/// A match in an `unprintable` file isn't printed: the next takes its place
-/// when the caller gave a number.
-fn pick_shown(
+/// One that isn't `printable` is passed over: the next takes its place when
+/// the caller gave a number.
+pub(super) fn pick_shown(
     args: &SearchArgs,
     hits: &[crate::search::Hit],
-    unprintable: &HashMap<(String, String), &'static str>,
+    printable: impl Fn(&crate::search::Hit) -> bool,
 ) -> Vec<usize> {
     let mut picks = Vec::new();
     let mut most = args.want;
@@ -1709,9 +1413,7 @@ fn pick_shown(
         picks = crate::search::to_show(hits, args.want);
         most = usize::MAX;
     }
-    if !unprintable.is_empty() {
-        picks.retain(|&i| OnDisk::key(&hits[i]).is_none_or(|key| !unprintable.contains_key(&key)));
-    }
+    picks.retain(|&i| printable(&hits[i]));
     picks.truncate(most);
     picks
 }
@@ -1719,40 +1421,6 @@ fn pick_shown(
 #[cfg(test)]
 mod tests {
     use super::{BatchLine, batch_lines};
-
-    /// Another rq can take a file in between this one's search and its print,
-    /// after which nothing about the file says the rows in hand are old.
-    #[test]
-    fn a_row_prints_only_from_the_content_it_was_read_from() {
-        let old = "class Widget\n  def go\n    1\n  end\nend\n";
-        let (_, dir) = crate::tests::support::indexed("printed-content", "a.rb", old);
-        let db = dir.join("rq.db");
-        let mut ours = crate::store::Store::open(&db).unwrap();
-        crate::index::index_path(&mut ours, &dir).unwrap();
-        let search = |store: &crate::store::Store| {
-            let ctx = crate::search::Context::default();
-            let found = crate::search::search(store, "go", None, None, &ctx, 5);
-            found.unwrap().hits
-        };
-        let mut held = search(&ours);
-        std::fs::write(dir.join("a.rb"), format!("# a\n# b\n{old}")).unwrap();
-        let mut theirs = crate::store::Store::open(&db).unwrap();
-        crate::index::index_path(&mut theirs, &dir).unwrap();
-
-        // checked before the file moved on: reading it says to search again
-        let mut on_disk = super::OnDisk::default();
-        on_disk.checked.extend(super::OnDisk::key(&held[0]));
-        let read = on_disk.read_bodies(&mut ours, &mut held, &[0]);
-        assert!(matches!(read, super::Bodies::Outdated));
-        assert!(!on_disk.checked(&held[0]));
-        assert_eq!(
-            (held[0].line, &held[0].body, &held[0].signature),
-            (2, &None, &None)
-        );
-        let mut fresh = search(&ours);
-        super::read_definitions(&mut fresh, true);
-        assert_eq!(fresh[0].body.as_deref(), Some("  def go\n    1\n  end"));
-    }
 
     #[test]
     fn batch_lines_keep_going_past_a_line_that_is_not_utf8() {
