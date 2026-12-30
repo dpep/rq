@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "reference-query"
-version = "0.63.1"
+version = "0.63.2"
 dependencies = [
  "clap",
  "clap_complete",
