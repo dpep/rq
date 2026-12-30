@@ -93,37 +93,6 @@ fn flag_summary(args: &SearchArgs) -> String {
     on.join(",")
 }
 
-/// How often the search re-checks the index while a cold repo warms on the
-/// background thread. Each poll runs a full read query against the DB the
-/// indexer is actively writing, so polling too fast steals CPU and read-lock
-/// churn from the warm; 100 ms keeps that pressure low while staying
-/// imperceptible (an early answer or completion appears within a frame, and the
-/// progress line only redraws every `PROGRESS_REDRAW` anyway).
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-/// How often a warm's progress is watched — by the thread that stops a poll in
-/// flight, and by a poll waiting out what it can't answer: atomics and a
-/// coverage read, so either notices within a few ms.
-const FUTILE_TICK: Duration = Duration::from_millis(10);
-
-/// How long a cold-repo query may wait silently before we tell the user we're
-/// indexing — short enough to explain the pause, long enough that a repo which
-/// indexes quickly never flashes a message.
-const HEADS_UP_DELAY: Duration = Duration::from_millis(500);
-
-/// Minimum gap between progress-line redraws once the heads-up is showing — keeps
-/// the line from flickering (and the count query off the hot path) while still
-/// feeling live.
-const PROGRESS_REDRAW: Duration = Duration::from_millis(120);
-
-/// How long a search follows another process's indexing while nobody commits
-/// to the index. A live pass commits many times a second, and pauses under a
-/// second between batches (a 97k-file rebuild, name index included); a
-/// stopped one, or a crashed pass's mark on a reused pid, never commits again.
-fn indexer_stall() -> Duration {
-    env_budget("RQ_INDEXER_STALL_MS", 5_000)
-}
-
 /// Everything `rq <query>` needs, bundled from the parsed CLI flags.
 pub(super) struct SearchArgs<'a> {
     pub(super) query: &'a str,
@@ -168,23 +137,26 @@ impl SearchArgs<'_> {
 
 /// What a search asks, where from, and of which checkouts: all it takes to
 /// search again, and get an answer to the same question.
-struct Question<'a> {
-    args: &'a SearchArgs<'a>,
+pub(super) struct Question<'a> {
+    pub(super) args: &'a SearchArgs<'a>,
     /// The checkout asked from, or the directory when it's none.
-    root: Option<PathBuf>,
+    pub(super) root: Option<PathBuf>,
     /// The key the index has `root` under.
-    here: Option<String>,
+    pub(super) here: Option<String>,
     /// How much of `root` was indexed when asked.
-    coverage: Option<Coverage>,
+    pub(super) coverage: Option<Coverage>,
     /// Whether rq may index `root` (`Here::warms`).
-    warms: bool,
+    pub(super) warms: bool,
     /// `root` as the index has it, once a pass has registered it.
-    checkout: Option<Checkout>,
-    ctx: crate::search::Context,
+    pub(super) checkout: Option<Checkout>,
+    /// How long this search may wait on an index still being filled; `None`
+    /// answers at once from what's committed, with no warm of its own.
+    pub(super) wait: Option<Duration>,
+    pub(super) ctx: crate::search::Context,
     /// How many of the top hits are checked against the disk before they print.
-    top: usize,
+    pub(super) top: usize,
     /// How many hits are ranked.
-    depth: usize,
+    pub(super) depth: usize,
 }
 
 impl<'a> Question<'a> {
@@ -217,6 +189,11 @@ impl<'a> Question<'a> {
         } else {
             args.want
         };
+        // `--wait DUR` overrides the wait budget for this call, and `--wait 0`
+        // is `--no-wait`. A batch's `freshen` warms, between lines; per-query
+        // warming would undo the point of batching.
+        let budget = args.wait.unwrap_or_else(wait_budget);
+        let waits = !(args.no_wait || args.batch || budget.is_zero());
         // One deeper than asked: confidence is a comparison against the
         // runner-up, so normalizing over the returned window made `-l 1` read
         // 1.0 every time — and that reading is what gates `--show`.
@@ -228,6 +205,7 @@ impl<'a> Question<'a> {
             coverage,
             warms,
             checkout,
+            wait: waits.then_some(budget),
             ctx: crate::search::Context {
                 active: crate::search::ActiveFiles::new(session.active_paths.clone()),
                 anchor: session.anchor.as_ref().map(|a| a.for_query(args.query)),
@@ -252,7 +230,18 @@ impl<'a> Question<'a> {
         }
     }
 
-    fn search(&self, store: &Store) -> crate::store::Result<Matches> {
+    /// Whether `root` was still being indexed when asked: a search that may
+    /// wait warms it before answering.
+    pub(super) fn warming(&self) -> bool {
+        self.warms && self.coverage != Some(Coverage::Complete)
+    }
+
+    /// Whether `root` is fully indexed now.
+    pub(super) fn complete(&self, store: &Store) -> bool {
+        (self.here.as_deref()).is_some_and(|key| is_complete_key(store, key))
+    }
+
+    pub(super) fn search(&self, store: &Store) -> crate::store::Result<Matches> {
         let only = match self.scope() {
             Scope::All => None,
             Scope::Checkout(c) => Some(c),
@@ -301,7 +290,7 @@ impl<'a> Question<'a> {
 
     /// [`Self::narrow`] of a copy: what the poll judges a warming answer by,
     /// since a filter can drop the top match.
-    fn shown(&self, hits: &[crate::search::Hit]) -> Vec<crate::search::Hit> {
+    pub(super) fn shown(&self, hits: &[crate::search::Hit]) -> Vec<crate::search::Hit> {
         let mut hits = hits.to_vec();
         self.narrow(&mut hits);
         hits
@@ -565,19 +554,11 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         query,
         out,
         want,
-        no_wait,
-        wait,
         open,
         web,
         show,
         ..
     } = args;
-    // `--wait DUR` overrides the wait budget for this call; `--wait 0` (or
-    // `--no-wait`) means don't block or warm in-process at all.
-    let wait_budget = wait.unwrap_or_else(wait_budget);
-    // A batch's `freshen` warms, between lines; per-query warming would undo
-    // the point of batching.
-    let no_wait = no_wait || args.batch || wait_budget.is_zero();
     let _timer = crate::trace::Timer::start("search done");
     let t_setup = std::time::Instant::now();
     // Brackets the warm decision as well as the session, so it outlives both.
@@ -603,12 +584,6 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let warming_ok = asked.warms;
     let warm_span = crate::profile::span("setup: warm decision");
 
-    // Warm the index on a background thread (its own connection — WAL lets it
-    // write while we read) whenever there's work: a not-yet-complete repo, or a
-    // complete one changed since it was indexed. The search below reads whatever
-    // it has committed so far. This in-process warm only serves *this*
-    // answer — leftover work goes to a detached child after results print, so
-    // the shell never waits on it.
     let was_warming = coverage != Some(Coverage::Complete);
 
     // On a complete repo the only question left is whether the worktree moved
@@ -632,296 +607,34 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         .then_some(root)
         .flatten()
         .map(|c| Staleness(c.to_path_buf(), indexed_head));
-    // Only a repo that's still warming warms *before* the answer now; a
-    // complete-but-edited one is reindexed by `settle_warm` afterwards.
-    let want_warm = warming_ok && was_warming && root.is_some();
-
-    // Block-until-answered on a cold/partial repo. A bounded warm exists so a
-    // query never hangs, but on a *huge, cold* repo it can expire before the
-    // symbol is indexed — turning a real hit into a false "no matches". Since
-    // correctness beats the first query's latency (and once warm the repo answers
-    // fast), we keep indexing until the answer appears or the repo is fully
-    // indexed — for humans *and* programs alike. Small/medium repos finish inside
-    // the normal budget and are unaffected; only a genuinely large cold repo
-    // waits, and only once.
-    // `--no-wait`: a scripted/agent caller that would rather answer from the
-    // committed index right now than block up to the wait budget while a
-    // background rebuild rewrites the index. It suppresses the block-until-answered
-    // escalation *and* the in-process warm (no lock contention, no join) — leftover
-    // warming still detaches below, so the index keeps improving for next time.
-    let block = want_warm && !no_wait;
-    // `-a` reads other checkouts too: one another process is still filling
-    // can hold a better match, so the search waits on it as on its own warm
-    let follow_others =
-        args.all_repos && warming_ok && !no_wait && others_open(store, here.as_deref()).is_some();
-    // A human at a plain-text terminal also gets a live progress heads-up and a
-    // graceful Ctrl-C; piped/`--json` callers (agents, scripts) block silently and
-    // are bounded by a wait budget instead, since there's nothing to draw to and
-    // no one to interrupt.
-    let progress_ui = (block || follow_others) && show_progress(out, stderr_interactive());
-    if progress_ui {
-        install_interrupt_handler();
-    }
-
-    // `warm_done` lets the poll stop the instant the indexer finishes — so a miss
-    // on a small repo returns as soon as it's indexed, not at the deadline.
-    let warm_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // Set once the warm has read every file containing the query's name: from
-    // then on no unread file can hold an exact or prefix match for it.
-    let demanded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let indexer = block.then(|| {
-        crate::trace!(
-            "background warm ({wait_budget:?}, progress_ui={progress_ui}, {} jobs)",
-            crate::index::parse_jobs()
-        );
-        let root = root.expect("checked").to_path_buf();
-        let active = active_paths.clone();
-        let q = query.to_string();
-        let warm_done = std::sync::Arc::clone(&warm_done);
-        let demanded = std::sync::Arc::clone(&demanded);
-        std::thread::spawn(move || {
-            if let Ok(mut idx) = open_store() {
-                // answered, the search stops the warm, and with it any wait
-                // on another writer
-                let _ = idx.stop_waiting_when(&INTERRUPTED);
-                // path-prioritize toward the query so the relevant file indexes
-                // first; the abort flag (`INTERRUPTED`) lets a Ctrl-C, a wait
-                // timeout, or an early answer stop the pass without losing
-                // committed work
-                let started = std::time::Instant::now();
-                loop {
-                    let left = wait_budget.saturating_sub(started.elapsed());
-                    let pass = crate::index::index_budgeted_cancellable(
-                        &mut idx,
-                        &root,
-                        &active,
-                        left,
-                        Some(&q),
-                        &INTERRUPTED,
-                        &demanded,
-                    );
-                    let Err(e) = pass else { break };
-                    crate::trace!("warm {}: pass failed: {e}", crate::trace::abbrev(&root));
-                    // A `--drop` raced the pass. Nobody else is indexing the
-                    // repo now, and the search still wants it: index it again
-                    // within what's left of the wait.
-                    let stopped = INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed);
-                    if !e.is::<crate::index::Dropped>() || stopped || left.is_zero() {
-                        break;
-                    }
-                }
-            }
-            warm_done.store(true, std::sync::atomic::Ordering::Relaxed);
-        })
-    });
-    // A poll that began before the demand walk or the warm finished can't
-    // answer from what changed, yet on a cold pass's suspended name index it
-    // can run for seconds past it. So either event stops the poll in flight,
-    // and the loop searches again. Only the poll's search: the warm writes on
-    // its own connection, and `in_search` brackets the search call alone, so an
-    // interrupt never reaches another statement on this one. The one write a
-    // search can make (rebuilding a dead pass's name index) is one transaction,
-    // which an interrupt rolls back whole.
-    let in_search = std::sync::Arc::new(std::sync::Mutex::new(false));
-    if indexer.is_some() {
-        let handle = store.interrupt_handle();
-        let in_search = std::sync::Arc::clone(&in_search);
-        let warm_done = std::sync::Arc::clone(&warm_done);
-        let demanded = std::sync::Arc::clone(&demanded);
-        std::thread::spawn(move || {
-            let mut read = false;
-            loop {
-                let done = warm_done.load(std::sync::atomic::Ordering::Relaxed);
-                let now_read = demanded.load(std::sync::atomic::Ordering::Acquire);
-                if done || now_read != read {
-                    // held while interrupting, so the search can't end and
-                    // another statement start in between
-                    let searching = in_search.lock().unwrap_or_else(|e| e.into_inner());
-                    if *searching {
-                        handle.interrupt();
-                    }
-                }
-                if done {
-                    break;
-                }
-                read = now_read;
-                std::thread::sleep(FUTILE_TICK);
-            }
-        });
-    }
-
-    // Poll while a cold/partial repo warms. Don't print the first hit off a sparse
-    // index — a prefix, fuzzy or path match can be wrong once more is indexed.
-    // Hold until the top match is `settled`; otherwise keep waiting while anyone
-    // — this warm or another process's — is still indexing, until the index is
-    // complete (a "no matches" is then trustworthy), a wait deadline passes, or —
-    // interactively — Ctrl-C. A human sees a progress line once the pause is
-    // noticeable.
+    let mut wait = Wait::begin(store, &asked, active_paths);
     crate::trace!(
         "setup (open + repo detect + warm decision): {} ms",
         t_setup.elapsed().as_millis()
     );
-    let poll_start = std::time::Instant::now();
-    // Deadline: an interactive block waits unbounded (Ctrl-C escapes) unless
-    // `--wait` names a bound; a programmatic block, or one following another
-    // checkout's indexer, waits out the wait budget; a non-block (complete
-    // repo) keeps the original fast answer budget.
-    let deadline = if progress_ui && wait.is_none() {
-        None
-    } else if block || follow_others {
-        Some(poll_start + wait_budget)
-    } else {
-        Some(poll_start + answer_warm_budget())
-    };
     drop(warm_span);
-    let polling = block || follow_others;
     // Everything before the first search: resolving the repo root, checking
     // coverage, deciding whether to warm. It runs on every query, so it counts
     // toward the first-answer budget even though no searching happened yet.
     drop(setup_span);
     let mut query_span = crate::profile::span("query");
-    let label = repo_label(root);
-    // What a retry would read that this search hasn't, which is what a
-    // partial index's top match must not be beatable by to answer (D52).
-    let unread = |store: &Store, name_read: bool| Unread {
-        here: here
-            .clone()
-            .filter(|r| want_warm && !is_complete_key(store, r)),
-        name_read,
-        elsewhere: args
-            .all_repos
-            .then(|| others_open(store, here.as_deref()))
-            .flatten(),
-    };
-    let mut drew_progress = false;
-    let mut last_draw = poll_start;
-    // when anyone last committed to the index, so a search stops following
-    // an indexer that writes nothing (stopped, or a crashed pass's mark)
-    let mut last_version = store.data_version().ok();
-    let mut last_write = poll_start;
-    // A poll that can't answer ([`may_settle_early`]) stays that way until our
-    // warm ends or its demand walk does; searching meanwhile re-reads a
-    // suspended name index (D25) for nothing, so the loop just watches for
-    // either, at a tick that costs no search.
-    let mut futile = false;
-    let mut futile_read = false;
-    let mut last_cost = Duration::ZERO;
-    let case_typed = case_typed(query);
-    // whether the demand walk had read every file holding the name when the
-    // search behind `found` began
-    let mut name_read;
-    let mut found = loop {
-        if futile
-            && !warm_done.load(std::sync::atomic::Ordering::Relaxed)
-            && demanded.load(std::sync::atomic::Ordering::Acquire) == futile_read
-            && !INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
-            && !root.is_some_and(|r| is_complete(store, r))
-            && !(args.all_repos && others_open(store, here.as_deref()).is_some())
-            && deadline.is_none_or(|d| poll_fits(std::time::Instant::now(), d, last_cost))
-        {
-            if progress_ui
-                && poll_start.elapsed() >= HEADS_UP_DELAY
-                && last_draw.elapsed() >= PROGRESS_REDRAW
-            {
-                draw_progress(store, asked.checkout, &label);
-                drew_progress = true;
-                last_draw = std::time::Instant::now();
-            }
-            std::thread::sleep(FUTILE_TICK);
-            continue;
+    let mut found = match wait.answer(store, &mut asked) {
+        Ok(found) => found,
+        Err(e) => {
+            let query = args.batch.then_some(args.echo);
+            return report_query(out, Failure::Database, query, format_args!("rq: {e}")).into();
         }
-        // the warm registers a repo it's indexing for the first time, and
-        // again under a new id when a `--drop` raced it
-        if asked.checkout.is_none() || polling {
-            asked.checkout = root.and_then(|r| checkout_at(store, r));
-        }
-        // before the search, so every file holding the name is in what it read
-        let read_before = demanded.load(std::sync::atomic::Ordering::Acquire);
-        name_read = read_before;
-        let searched_at = std::time::Instant::now();
-        *in_search.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        let searched = asked.search(store);
-        *in_search.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        match searched {
-            Ok(m) => {
-                last_cost = searched_at.elapsed();
-                if !polling {
-                    break m;
-                }
-                // as of the search's start: a demand walk finishing during it
-                // committed files the search may not have read
-                let unread = unread(store, read_before);
-                let shown = asked.shown(&m.hits);
-                let answered = shown
-                    .first()
-                    .is_some_and(|top| held_back_by(top, here.as_deref(), &unread).is_none());
-                let version = store.data_version().ok();
-                if version != last_version {
-                    (last_version, last_write) = (version, std::time::Instant::now());
-                }
-                let own =
-                    indexer.is_some() && !warm_done.load(std::sync::atomic::Ordering::Relaxed);
-                let stalled = !own && last_write.elapsed() >= indexer_stall();
-                // Our own warm ending says nothing about the index while
-                // another process is still filling it.
-                let indexing = own
-                    || !stalled
-                        && (root.is_some_and(|r| others_indexing(store, r))
-                            || unread.elsewhere.is_some());
-                let complete =
-                    root.is_some_and(|r| is_complete(store, r)) && unread.elsewhere.is_none();
-                let stopped = INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed);
-                // A poll costs what the last one did (about a second while a
-                // cold pass holds the name index), so stop rather than start
-                // one that would end past the deadline.
-                let timed_out = deadline.is_some_and(|d| {
-                    !poll_fits(std::time::Instant::now(), d, searched_at.elapsed())
-                });
-                if answered || complete || !indexing || stopped || timed_out {
-                    break m;
-                }
-                futile = own && !may_settle_early(&shown, here.as_deref(), &unread, case_typed);
-                futile_read = read_before;
-                if progress_ui
-                    && poll_start.elapsed() >= HEADS_UP_DELAY
-                    && last_draw.elapsed() >= PROGRESS_REDRAW
-                {
-                    // name the checkout being waited on: ours, or another's
-                    match unread.elsewhere.as_deref().filter(|_| !own) {
-                        Some(r) => {
-                            let r = std::path::Path::new(r);
-                            draw_progress(store, checkout_at(store, r), &repo_label(Some(r)));
-                        }
-                        None => draw_progress(store, asked.checkout, &label),
-                    }
-                    drew_progress = true;
-                    last_draw = std::time::Instant::now();
-                }
-            }
-            Err(e) if polling && interrupted(&e) => continue,
-            Err(e) => {
-                if let Some(h) = indexer {
-                    let _ = h.join();
-                }
-                let query = args.batch.then_some(args.echo);
-                return report_query(out, Failure::Database, query, format_args!("rq: {e}")).into();
-            }
-        }
-        std::thread::sleep(POLL_INTERVAL);
     };
     query_span.note(|| {
-        if polling {
+        if wait.waits() {
             "polled a warming index".to_string()
         } else {
             String::new()
         }
     });
     drop(query_span);
-    if drew_progress {
-        clear_progress();
-    }
     // Captured before we self-cancel below, so it reflects only a *user's* Ctrl-C.
-    let interrupted = INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed);
+    let interrupted = stopped();
 
     // Staleness: revalidate the files behind the top hits; re-rank once if changed.
     let mut on_disk = OnDisk::default();
@@ -945,7 +658,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         .iter()
         .any(|h| strong(h) && h.root.is_some() && h.root == here);
     if !answered_here
-        && indexer.is_none()
+        && !wait.warms()
         && coverage.is_none()
         && let (Some(root), Some(identity)) = (root, &identity)
     {
@@ -1020,13 +733,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let total = if args.filters() { hits.len() } else { total };
 
     if hits.is_empty() {
-        // Stop a still-running block so the join is prompt, then settle coverage.
-        if block {
-            INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(h) = indexer {
-            let _ = h.join();
-        }
+        // so that coverage is settled below
+        wait.stop();
         // A miss against a *complete* index is definitive (the symbol isn't
         // there); against a still-warming one it's only "not yet". Distinguish
         // them so a caller — agent or script — isn't misled into thinking the
@@ -1034,10 +742,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         // returns without blocking, so its miss is judged the same way — an
         // incomplete index yields `warming` (exit 2, "retry"), not a false absence.
         // Where nothing warms (a dir rq doesn't track) the live scan was whole.
-        let mut incomplete = (block || no_wait)
-            && warming_ok
-            && root.and_then(|r| store.coverage_status(&root_key(r)).ok().flatten())
-                != Some(Coverage::Complete);
+        let mut incomplete =
+            warming_ok && (asked.wait.is_none() || asked.warming()) && !asked.complete(store);
         // a "not yet" miss leaves work behind — reindex an edited worktree and
         // let a detached child keep warming, so the retry lands on a better
         // index. This is the path a just-added symbol takes, so it has to do
@@ -1150,12 +856,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // a live scan stands in for the index of a checkout rq is building
     let scanned = here.as_deref().filter(|_| warming_ok);
     disclose_warming(store, &mut hits, here.as_deref(), scanned, continuing);
-    let unread = unread(store, name_read);
-    // the checkout whose unread files could still beat the top match
-    let held_back = hits
-        .first()
-        .and_then(|top| held_back_by(top, here.as_deref(), &unread))
-        .map(str::to_string);
+    let held_back = wait.held_back_by(store, &asked, hits.first());
     let provisional = held_back.is_some();
     let verdict = if provisional {
         Verdict::Warming
@@ -1299,12 +1000,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // query could afford. The shell only ever waits on the answer. Stopped
     // before the bookkeeping below, which would otherwise queue behind the
     // warm's writes while it kept parsing.
-    if block {
-        INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-    if let Some(h) = indexer {
+    if wait.warms() {
         let _span = crate::profile::span("after: stop warm");
-        let _ = h.join();
+        wait.stop();
     }
 
     // Before the warm child is spawned below, whose own writes it would
@@ -1328,121 +1026,6 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
 
     // "no answer yet" (2), whether nothing matched or nothing settled
     verdict.into()
-}
-
-/// What a retry of this search would read that this one hasn't.
-struct Unread {
-    /// More of this checkout, at this root: it isn't complete, and a search
-    /// here warms it.
-    here: Option<String>,
-    /// ...though not a file of it containing the name: this search's warm
-    /// read them all.
-    name_read: bool,
-    /// More of another checkout `-a` reads, at this root, which another
-    /// process is indexing.
-    elsewhere: Option<String>,
-}
-
-/// Which checkout keeps the top match on an index still being filled from
-/// answering the query, if any: it answers once nothing a retry would read
-/// can beat it. An exact match in the capitals
-/// typed answers regardless, though another definition of the name may be
-/// unread (the hit says so); a literal match once no file a retry would read
-/// can hold the name; a fuzzy or path match once a retry would read nothing.
-/// A checkout nothing is indexing, other than this one, is as read as it will
-/// get, so its hit answers rather than asking for a retry that can't help (D52).
-fn held_back_by<'a>(
-    top: &crate::search::Hit,
-    here: Option<&str>,
-    unread: &'a Unread,
-) -> Option<&'a str> {
-    let has = |name| top.features.iter().any(|f| f.name == name);
-    // the class standing in for a constructor (`constructor_owner`) isn't it
-    if has("exact") && has("case") && !has("constructor_owner") {
-        return None;
-    }
-    let literal = crate::search::is_literal(&top.features);
-    // the demand walk read this checkout's files, not another's
-    let from_here = top.root.as_deref().is_none_or(|r| Some(r) == here);
-    let here_read = unread.name_read && literal && from_here;
-    unread
-        .here
-        .as_deref()
-        .filter(|_| !here_read)
-        .or(unread.elsewhere.as_deref())
-}
-
-/// Whether a match can answer before the name's files are all read: an exact
-/// one in the capitals typed. Not a constructor call's: the class standing in
-/// for its constructor is one hop from the answer, which a reopening of the
-/// class in a file not read yet may hold.
-fn case_typed(query: &str) -> bool {
-    crate::search::literal_leaf(query).is_some_and(|l| l.to_lowercase() != l)
-}
-
-/// Whether a later poll could answer before this checkout completes, by
-/// [`held_back_by`]'s rule: nothing here is unread, another checkout may still
-/// commit an exact match, or — before the name's files are all read — an exact
-/// match in the capitals typed (`case_typed`) may be committed, or after it a
-/// literal match here could still reach the top. Otherwise only the end of the
-/// pass can answer.
-fn may_settle_early(
-    shown: &[crate::search::Hit],
-    here: Option<&str>,
-    unread: &Unread,
-    case_typed: bool,
-) -> bool {
-    let literal_here = || {
-        shown.iter().any(|h| {
-            crate::search::is_literal(&h.features)
-                && h.root.as_deref().is_none_or(|r| Some(r) == here)
-        })
-    };
-    unread.here.is_none()
-        || unread.elsewhere.is_some()
-        || if unread.name_read {
-            literal_here()
-        } else {
-            case_typed
-        }
-}
-
-/// Whether a search failed because the watch on the warm stopped it.
-fn interrupted(e: &rusqlite::Error) -> bool {
-    e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
-}
-
-/// Whether another poll, after the sleep, costing what the last one did,
-/// ends by `deadline`.
-pub(super) fn poll_fits(
-    now: std::time::Instant,
-    deadline: std::time::Instant,
-    cost: Duration,
-) -> bool {
-    now + POLL_INTERVAL + cost <= deadline
-}
-
-fn is_complete(store: &Store, root: &std::path::Path) -> bool {
-    is_complete_key(store, &root_key(root))
-}
-
-fn is_complete_key(store: &Store, key: &str) -> bool {
-    store.coverage_status(key).ok().flatten() == Some(Coverage::Complete)
-}
-
-/// A checkout other than `here`, not complete yet, that another process is
-/// indexing.
-fn others_open(store: &Store, here: Option<&str>) -> Option<String> {
-    store
-        .incomplete_roots()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|r| Some(r.as_str()) != here && store.indexed_by_others(r))
-}
-
-/// Whether a process other than this one is indexing the checkout at `root`.
-fn others_indexing(store: &Store, root: &std::path::Path) -> bool {
-    store.indexed_by_others(&root_key(root))
 }
 
 /// Mark each hit from a checkout that isn't fully indexed with how far its
@@ -1942,30 +1525,6 @@ fn attach_confidence(hits: &mut [crate::search::Hit]) {
     }
 }
 
-/// Set by the SIGINT handler during an interactive cold-start escalation. The
-/// poll loop and the running index pass watch it, so Ctrl-C stops the wait
-/// promptly and prints the best partial results instead of killing the process.
-static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-extern "C" fn on_sigint(_: libc::c_int) {
-    // Async-signal-safe: a lone relaxed atomic store — no allocation, no locks.
-    INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Install the SIGINT handler once. Scoped to the escalation path: a normal fast
-/// query keeps the default behavior (Ctrl-C kills it outright).
-fn install_interrupt_handler() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: a zeroed sigaction is valid (empty mask, no flags), its handler
-    // is async-signal-safe, and `Once` keeps the install single-threaded.
-    ONCE.call_once(|| unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_sigint as *const () as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
-    });
-}
-
 /// How many files `--show` looks for on disk to count what it left out: a stat
 /// each, which over the thousands holding an `initialize` is felt.
 const COUNTED_ON_DISK: usize = 300;
@@ -2214,110 +1773,5 @@ mod tests {
         ] {
             assert_eq!(batch_lines(input).collect::<Vec<_>>(), want, "{input:?}");
         }
-    }
-
-    fn hit(feature: &'static str, root: Option<&str>) -> crate::search::Hit {
-        crate::search::Hit {
-            name: "Widget".into(),
-            kind: "class".into(),
-            language: "ruby".into(),
-            file: "a.rb".into(),
-            root: root.map(Into::into),
-            line: 1,
-            end_line: Some(1),
-            content: None,
-            parent: None,
-            visibility: None,
-            singleton: false,
-            repo_identity: "r".into(),
-            source: crate::search::Source::Index,
-            score: 1.0,
-            confidence: 0.0,
-            features: vec![crate::search::Feature {
-                name: feature,
-                value: 1.0,
-            }],
-            signature: None,
-            body: None,
-            not_shown: 0,
-            declarations: 1,
-            also_in: Vec::new(),
-            total: 0,
-            explain: None,
-            warming: None,
-        }
-    }
-
-    #[test]
-    fn only_a_name_in_capitals_can_answer_early() {
-        use super::case_typed;
-        assert!(case_typed("Gadget"));
-        assert!(case_typed("Z::fetch_Widget"));
-        assert!(!case_typed("Gadget.new"));
-        assert!(!case_typed("gadget"));
-        assert!(!case_typed("gadget.new"));
-        assert!(!case_typed("Gadget::fetch"));
-        assert!(!case_typed("Gad*"));
-    }
-
-    #[test]
-    fn a_poll_stopped_by_its_watch_reads_as_interrupted_and_nothing_else_does() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        let handle = conn.get_interrupt_handle();
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            handle.interrupt();
-        });
-        let endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
-                       SELECT count(*) FROM c";
-        let err = conn
-            .query_row(endless, [], |r| r.get::<_, i64>(0))
-            .unwrap_err();
-        stopper.join().unwrap();
-        assert!(super::interrupted(&err), "{err}");
-        // an interrupt with nothing running leaves the next statement be
-        conn.get_interrupt_handle().interrupt();
-        let one: i64 = conn.query_row("SELECT 1", [], |r| r.get(0)).unwrap();
-        assert_eq!(one, 1);
-        let other = conn.execute("SELECT * FROM missing", []).unwrap_err();
-        assert!(!super::interrupted(&other), "{other}");
-    }
-
-    #[test]
-    fn only_fuzzy_matches_after_the_name_is_read_wait_for_completion() {
-        use super::{Unread, may_settle_early};
-        let unread = |name_read, elsewhere: Option<&str>| Unread {
-            here: Some("/here".into()),
-            name_read,
-            elsewhere: elsewhere.map(Into::into),
-        };
-        let here = Some("/here");
-        let fuzzy = [hit("fuzzy", None), hit("path", None)];
-        assert!(!may_settle_early(&fuzzy, here, &unread(true, None), true));
-        assert!(!may_settle_early(&[], here, &unread(true, None), true));
-        // the name's files aren't all read yet: only an exact match in the
-        // capitals typed answers before they are
-        assert!(may_settle_early(&fuzzy, here, &unread(false, None), true));
-        assert!(!may_settle_early(&fuzzy, here, &unread(false, None), false));
-        // nothing here is unread
-        let read = Unread {
-            here: None,
-            name_read: false,
-            elsewhere: None,
-        };
-        assert!(may_settle_early(&fuzzy, here, &read, false));
-        // another checkout's indexer may commit an exact match
-        assert!(may_settle_early(
-            &fuzzy,
-            here,
-            &unread(true, Some("/there")),
-            false
-        ));
-        // a literal match here, below the top, may yet rise to it
-        let below = [hit("fuzzy", None), hit("prefix", Some("/here"))];
-        assert!(may_settle_early(&below, here, &unread(true, None), false));
-        // ...but not one from a checkout the demand walk didn't read
-        let other = [hit("fuzzy", None), hit("exact", Some("/there"))];
-        assert!(!may_settle_early(&other, here, &unread(true, None), true));
     }
 }

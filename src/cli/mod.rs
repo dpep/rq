@@ -21,6 +21,7 @@ mod query;
 mod render;
 mod session;
 mod symbols;
+mod wait;
 mod warm;
 
 use admin::*;
@@ -31,6 +32,7 @@ use query::*;
 use render::*;
 use session::*;
 use symbols::*;
+use wait::*;
 use warm::*;
 
 /// Search is the default action (`rq <query>`). Operations are flags rather
