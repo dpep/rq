@@ -455,9 +455,9 @@ end
                 "module Outer\n  class Inner::\n  def m; end\nend\n",
                 &["Outer"],
             ),
-            // an invalid receiver, whose recovery offers a label (`target:`)
-            // for the name and leaves no def of `hello`
-            ("def(target:primary).hello = :hi\n", &[]),
+            // an invalid receiver, whose recovery reads a label (`target:`):
+            // the def is still `hello`'s
+            ("def(target:primary).hello = :hi\n", &["hello"]),
         ];
         for (src, want) in cases {
             assert_eq!(names(src), want, "{src}");

@@ -4964,6 +4964,19 @@ intended rules (64 interpolated, 38 foreign receiver, 5 unspellable, 2 symbol, 1
 scope, 1 operator), discourse likewise (34, 3, 5).
 `make recall BASE=main`: top 10 unchanged in all 6,873 queries; one source moves within it.
 
+### D70 addendum — prism 2.3, without a requeue
+
+2026-12-29. 2.1 and 2.3 store the same 207,714 Ruby rows for rails, discourse, mastodon,
+ruby, rubocop and graphql. Of 2,100 files from the first three broken at random (a line cut,
+deleted, or a stray opener added), one differs: 2.3 finds 13 fewer definitions in it. An
+invalid receiver (`def(target:primary).hello`) now names its method. Cold `--index` costs the
+same: medians of 7 on discourse 1.27 to 1.20 s and 44 to 41 MB at peak, on macOS; Linux not
+measured. trekr's peak had grown with the same move.
+
+The golden moved for that one line, and the schema did not: only files that don't parse can
+differ, and the next edit reads them again. A requeue would re-read every Ruby file to change
+almost none.
+
 ## D71 — `Foo.new` is Foo's: its own constructor, or the class it names in full
 
 **Adopted**, 2026-11-23. Testers and hunters on complete indexes: discourse `TopicQuery.new`
