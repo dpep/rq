@@ -24,8 +24,13 @@ pub(super) fn render_hits(
     if unshown {
         // fell through from --show: no single confident match to print
         let total = hits.first().map_or(hits.len(), |h| h.total);
+        let or_a_number = if crate::search::first_exact(hits, 1).is_empty() {
+            ""
+        } else {
+            ", or print the first N exact matches with -l N"
+        };
         eprintln!(
-            "rq: no single confident match for {query:?} — {} of {total} candidates below; narrow the query to --show one",
+            "rq: no single confident match for {query:?} — {} of {total} candidates below; narrow the query to --show one{or_a_number}",
             hits.len()
         );
     }
@@ -159,6 +164,13 @@ pub(super) fn show_definitions(
             "rq: {total} more for {:?} not shown ({}); -l N prints the first N, or drop --show to list them",
             args.query,
             why.join(", ")
+        );
+    }
+    let folded: usize = hits.iter().map(|h| h.declarations - 1).sum();
+    if folded > 0 {
+        let s = if folded == 1 { "" } else { "s" };
+        eprintln!(
+            "rq: {folded} more declaration{s} folded into what's printed; `also_in` in --json says where"
         );
     }
     Ok(())

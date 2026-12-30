@@ -851,6 +851,32 @@ fn show_of_a_name_typed_with_a_capital_skips_the_lower_case_ones() {
 }
 
 #[test]
+fn show_says_how_many_declarations_are_folded_into_one() {
+    let (dir, db) = scratch("show-folded");
+    for (file, body) in [
+        ("a", "  def one; end\n  def two; end\n"),
+        ("b", ""),
+        ("c", ""),
+    ] {
+        let src = format!("module Shop\n  class Cart\n{body}  end\nend\n");
+        fs::write(dir.join(format!("{file}.rb")), src).unwrap();
+    }
+    fs::write(dir.join("order.rb"), "class Order\n  def one; end\nend\n").unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+
+    for limit in ["0", "1"] {
+        let args = ["--show", "Cart", "-l", limit];
+        let (_, out, err) = rq_full(&db, &dir, &args, &[], None);
+        assert!(out.contains("def two"), "{out}");
+        assert!(err.contains("2 more declarations"), "{err}");
+        assert!(!err.contains("not shown ("), "{err}");
+    }
+    let (_, _, err) = rq_full(&db, &dir, &["--show", "Order"], &[], None);
+    assert_eq!(err, "");
+}
+
+#[test]
 fn show_lists_good_matches_too_long_to_print() {
     let (dir, db) = scratch("show-long");
     for class in ["Cart", "Order"] {
@@ -865,6 +891,11 @@ fn show_lists_good_matches_too_long_to_print() {
     let rows = json(&out);
     assert_eq!(rows.as_array().unwrap().len(), 2, "{out}");
     assert!(!out.contains("\"body\""), "{out}");
+    // only their length held them back, which a number typed lifts
+    let (_, _, err) = rq_full(&db, &dir, &["--show", "settle"], &[], None);
+    assert!(err.contains("-l N"), "{err}");
+    let (_, _, err) = rq_full(&db, &dir, &["--show", "stl"], &[], None);
+    assert!(err.contains("candidates") && !err.contains("-l N"), "{err}");
     // one clear match prints however long it is
     let (_, out) = rq(&db, &dir, &["--show", "Cart#settle", "--json"]);
     assert!(json(&out)["body"].as_str().unwrap().lines().count() > 60);

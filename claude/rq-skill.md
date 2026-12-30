@@ -37,7 +37,9 @@ exact matches it left out; drop `--show` to list them, or name the owner
 
 `-l N` prints the first N exact matches instead, however long or close: `-l 2` for
 two candidates or a runner-up. Don't add `-l 1` out of habit: it prints one of
-several with only `not_shown` to say so.
+several with only `not_shown` to say so. A definition declared in several places (a
+reopened class, a getter and its setter) prints its best declaration only: `also_in`
+has the `file:line` of the others.
 
 ```sh
 rq WidgetProcessor --show --json

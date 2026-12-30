@@ -275,8 +275,12 @@ exits `1`.
 - **Otherwise** you get the ranked list, whose rows have no `body`.
 
 `-l N` asks for a number instead: the first N exact matches print in rank order,
-however long and however close, and `-l 0` prints them all. Two methods named alike,
+however long and however close, and `-l 0` prints every one. Two methods named alike,
 or the runners-up to a clear winner, are one flag away.
+
+A definition declared in several places (a reopened class, a property's getter and
+setter, a type's `impl From` blocks) is one match: its best declaration prints, stderr
+counts the rest, and `also_in` in JSON says where they are.
 
 Other exact matches are counted on stderr, with why each was left out, and as
 `not_shown` in JSON. With `--json`, one match is an object and several are
