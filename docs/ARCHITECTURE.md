@@ -316,8 +316,8 @@ Decisions worth calling out:
   much is rq used, and by whom" needs a total, and a bounded log can only give
   a ceiling.
 - **Counted after the answer.** A search's usage write runs once its results
-  are printed, so a slow write never delays them (DECISIONS D13). `--show`,
-  `--open` and `--web` count before they fork, since `--open` `exec`s. A
+  are printed, so a slow write never delays them (DECISIONS D13). `--open`
+  and `--web` count before they fork, since `--open` `exec`s. A
   command (`--symbols`, `--status`, …) counts after it has run, as a row whose
   flags lead with its name; `--completions` counts only in an index that
   already exists, so printing a script never creates one. `source` is the

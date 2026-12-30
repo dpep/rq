@@ -1065,11 +1065,10 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
 
     // A process's first write can stall for milliseconds on a busy machine
     // (DECISIONS D13), so the ranked list counts itself once it has printed.
-    // --show/--open/--web leave by their own exits (--open `exec`s), so they
-    // count here; a --show that falls through to the list was already counted.
-    // None of them acts on a provisional match.
-    let counted_early = !provisional && (show || open || web);
-    if counted_early {
+    // --open/--web leave by their own exit (--open `exec`s), so they count
+    // here. Neither they nor --show act on a provisional match.
+    let opening = !provisional && (open || web);
+    if opening {
         let _span = crate::profile::span("record usage");
         record_usage(store, args, verdict, coverage, live);
     }
@@ -1080,7 +1079,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     attach_confidence(&mut hits);
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
-    let picks = if counted_early && show {
+    let picks = if show && !provisional {
         pick_shown(args, &hits)
     } else {
         Vec::new()
@@ -1129,23 +1128,11 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     read_definitions(&mut hits, !picks.is_empty());
     drop(_signatures_span);
 
-    // --show: print what `to_show` picked; with nothing picked, fall through
-    // to the ranked list.
-    if !picks.is_empty() {
-        let printed = show_definitions(args, &mut hits, &left_out);
-        if out == Output::Text
-            && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
-        {
-            eprintln!("{note}");
-        }
-        return printed.map_or_else(Outcome::from, |()| Outcome::Hit);
-    }
-
     // --open/--web: pick the best match (prompting on a TTY with several) and
     // hand off to the editor or browser.
     // Returns before the normal print / warm-join — opening should be snappy,
     // and a launcher `exec`s.
-    if counted_early && (open || web) {
+    if opening {
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
         {
@@ -1164,12 +1151,20 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         if let Err(failed) = emit_provisional(args, &hits, warming.as_ref(), by, here.as_deref()) {
             return failed.into();
         }
-    } else if let Err(failed) = render_hits(args, &hits, show) {
-        return failed.into();
-    } else if out == Output::Text
-        && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
-    {
-        eprintln!("{note}");
+    } else {
+        let printed = if picks.is_empty() {
+            render_hits(args, &hits, show)
+        } else {
+            show_definitions(args, &mut hits, &left_out)
+        };
+        if let Err(failed) = printed {
+            return failed.into();
+        }
+        if out == Output::Text
+            && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
+        {
+            eprintln!("{note}");
+        }
     }
 
     // The budget's number. `total` adds the bookkeeping below, which runs
@@ -1192,10 +1187,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
 
     // Before the warm child is spawned below, whose own writes it would
     // otherwise queue behind.
-    if !counted_early {
-        let _span = crate::profile::span("after: record usage");
-        record_usage(store, args, verdict, coverage, live);
-    }
+    let span = crate::profile::span("after: record usage");
+    record_usage(store, args, verdict, coverage, live);
+    drop(span);
 
     // Collect the refresh started back at setup. It ran alongside the search
     // rather than after it, so by now it has usually finished — and it only

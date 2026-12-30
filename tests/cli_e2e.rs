@@ -801,6 +801,29 @@ fn show_of_a_name_no_file_holds_any_more_is_no_match_yet() {
 }
 
 #[test]
+fn show_leaves_the_index_warmer_for_the_next_ask() {
+    let (dir, db) = scratch("show-settles");
+    let add = |name: &str| {
+        let src = format!("class {name}\n  def settle\n    1\n  end\nend\n");
+        fs::write(dir.join(format!("{name}.rb")), src).unwrap();
+        git_init_commit(&dir);
+    };
+    add("Cart");
+    rq(&db, &dir, &["--index"]);
+
+    let show = |args: &[&str]| rq(&db, &dir, &[&["--show", "settle", "-J"], args].concat()).1;
+    // one body, several, and a given number: each exit hands the commit on
+    for (n, (class, args)) in [("Order", &[][..]), ("Refund", &[]), ("Bill", &["-l", "1"])]
+        .into_iter()
+        .enumerate()
+    {
+        add(class);
+        assert_eq!(json(show(args).lines().next().unwrap())["name"], "settle");
+        assert_eq!(show(&["-l", "0"]).lines().count(), n + 2, "{class}");
+    }
+}
+
+#[test]
 fn show_lists_good_matches_too_long_to_print() {
     let (dir, db) = scratch("show-long");
     for class in ["Cart", "Order"] {

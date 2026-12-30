@@ -510,9 +510,9 @@ wait on another process. The mechanism inside SQLite and the kernel wasn't pinne
 doesn't need to be: nothing about the write made it cheaper, so the fix is to move it.
 
 *What was built.* The ranked list counts its search after printing, before the warm child
-is spawned. A miss counts after its answer too. `--show`, `--open` and `--web` still
-count before they fork, since they leave by their own exits and `--open` `exec`s; a
-`--show` that falls through to the list is already counted there. D7's objection, a
+is spawned. A miss counts after its answer too, and `--show` since D79. `--open` and
+`--web` still count before they fork, since they leave by their own exits and `--open`
+`exec`s. D7's objection, a
 count split across exits, now covers only those rare exits (none of the 349 searches in
 D10 used them). A test checks the order in `--profile`, and that a `--show` that prints a
 body and one that falls through count as two.

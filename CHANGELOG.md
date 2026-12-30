@@ -37,6 +37,9 @@ and aren't listed; see `git log` for those.
 - **`not_shown`, and the count on stderr, leave out files deleted since the index.** A
   definition renamed in a file `--show` didn't print still counts until the index
   reads that file.
+- **`--show` notices a new commit or branch.** When it printed source it exited without
+  the check other searches make, so a caller that only used `--show` never got
+  definitions added since the index. As elsewhere, the next search has them.
 - **`--show -l 0` reads each file once.** 5,000 matches in one file took seconds.
 
 ## 0.63.0 — 2026-12-29
