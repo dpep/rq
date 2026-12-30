@@ -1708,7 +1708,7 @@ impl Store {
                     format!(" AND {}", read_from(false, args.len()))
                 }
             };
-            args.push(Value::Integer(limit as i64));
+            args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             let sql = format!(
                 "SELECT {CANDIDATE_COLS} {CANDIDATE_FROM} WHERE {filter}{scope} LIMIT ?{}",
                 args.len()

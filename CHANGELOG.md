@@ -11,6 +11,10 @@ and aren't listed; see `git log` for those.
 
 ### Fixed
 
+- **A filter finds its match however many better ones there are elsewhere.** A PATH,
+  `-k`, `-x` or a kind word was applied to the best 200 or so, so `rq go z` said "no
+  matches" when 211 files elsewhere defined a `go`. `total` now counts every match the
+  filter keeps.
 - **`--show` prints the body of a definition indexed while it was looking.** When
   another rq read an edit in just as `--show` was about to report a miss, it printed
   the heading alone.

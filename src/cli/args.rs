@@ -45,10 +45,6 @@ pub(super) fn has_mode(cli: &Cli) -> bool {
 /// Results shown when `--limit` isn't given.
 pub(super) const DEFAULT_LIMIT: usize = 10;
 
-/// Minimum headroom to rank before a `--path` filter (so filtered-in results
-/// aren't lost to the cutoff).
-pub(super) const PATH_HEADROOM: usize = 200;
-
 /// `--limit 0` means unlimited: every ranked hit, bounded only by how many
 /// candidates recall returned.
 pub(super) fn requested_limit(limit: Option<usize>) -> usize {

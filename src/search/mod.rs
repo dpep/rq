@@ -309,6 +309,10 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
+    fn is_empty(&self) -> bool {
+        self.kinds.is_empty() && self.langs.is_empty() && self.paths.is_empty()
+    }
+
     pub(crate) fn keeps(&self, h: &Hit) -> bool {
         let under = |p: &String| {
             let p = p.trim_start_matches("./").trim_end_matches('/');
@@ -510,7 +514,7 @@ fn serialize_feature_names<S: serde::Serializer>(
 /// A ranked window plus how many matches it was drawn from.
 pub(crate) struct Matches {
     pub hits: Vec<Hit>,
-    /// Matches before `--limit` truncated them, capped by `CANDIDATE_LIMIT`.
+    /// Matches before `--limit` truncated them, capped by `CANDIDATE_LIMIT` unless filtered.
     pub total: usize,
     /// [`Context::reach_splits`] over the candidates these were ranked from.
     pub reach: bool,
@@ -960,13 +964,19 @@ fn search_query(
     } else {
         leaf
     };
+    // what a filter keeps may be past any cap
+    let cap = if ctx.filter.is_empty() {
+        CANDIDATE_LIMIT
+    } else {
+        usize::MAX
+    };
     let trace_on = crate::trace::enabled();
     let t = std::time::Instant::now();
     // Checkout scope: outside `--all-repos`, a search inside a repo returns
     // only that checkout's definitions — never another indexed tree's.
     let mut candidates = store.search_candidates(
         recall,
-        CANDIDATE_LIMIT,
+        cap,
         score::has_wildcard(leaf),
         only,
         current,
@@ -977,7 +987,7 @@ fn search_query(
         for name in crate::lang::constructors() {
             candidates.extend(store.search_candidates(
                 name,
-                CANDIDATE_LIMIT,
+                cap,
                 false,
                 only,
                 current,

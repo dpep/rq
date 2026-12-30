@@ -182,13 +182,6 @@ impl<'a> Question<'a> {
         let _span = crate::profile::span("setup: repo state");
         let here = root.map(root_key);
         let checkout = (here.as_deref()).and_then(|key| session.store.checkout(key).ok().flatten());
-        // post-filters (--path, --kind, --lang) need headroom before the cutoff
-        // so a filtered-in result isn't lost to the top-N truncation
-        let limit = if args.filters() {
-            args.want.saturating_mul(20).max(PATH_HEADROOM)
-        } else {
-            args.want
-        };
         // `--wait DUR` overrides the wait budget for this call, and `--wait 0`
         // is `--no-wait`. A batch's `freshen` warms, between lines; per-query
         // warming would undo the point of batching.
@@ -197,7 +190,7 @@ impl<'a> Question<'a> {
         // One deeper than asked: confidence is a comparison against the
         // runner-up, so normalizing over the returned window made `-l 1` read
         // 1.0 every time — and that reading is what gates `--show`.
-        let top = limit.max(2);
+        let top = args.want.max(2);
         Question {
             args,
             root: root.map(PathBuf::from),
@@ -212,9 +205,13 @@ impl<'a> Question<'a> {
                 filter: post_filter(args, session.cwd.as_deref(), root),
             },
             top,
-            // `--show` also asks which others are as good, and says how many
-            // it left out
-            depth: if args.show { usize::MAX } else { top },
+            // a filter may keep only what ranks below any window; `--show` also
+            // asks which others are as good, and says how many it left out
+            depth: if args.show || args.filters() {
+                usize::MAX
+            } else {
+                top
+            },
         }
     }
 

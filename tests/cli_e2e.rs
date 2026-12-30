@@ -3137,6 +3137,92 @@ fn path_filter_restricts_results() {
     );
 }
 
+/// More rows of the name than a search reads don't hide it either.
+#[test]
+fn a_filter_finds_its_match_among_thousands_of_one_name() {
+    let (dir, db) = scratch("filter-many");
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::create_dir(dir.join("lib")).unwrap();
+    let many: String = (0..8100)
+        .map(|n| format!("class C{n}\n  def go; end\nend\n"))
+        .collect();
+    fs::write(dir.join("app/many.rb"), many).unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    fs::write(dir.join("lib/z.rb"), "class Z\n  def go; end\nend\n").unwrap();
+    rq(&db, &dir, &["--index"]);
+    for query in ["go", "g"] {
+        let (code, out) = rq(&db, &dir, &[query, "lib", "-J"]);
+        assert_eq!(
+            (code, top_file(&out)),
+            (0, "lib/z.rb".into()),
+            "{query}: {out}"
+        );
+    }
+}
+
+/// 299 better-ranked matches elsewhere don't hide the one the filter keeps,
+/// and finding it takes a look at no more files than any other search.
+#[test]
+fn a_filter_finds_the_match_it_keeps_however_low_it_ranks() {
+    let (dir, db) = scratch("filter-deep");
+    let put = |file: &str, src: &str| {
+        fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        fs::write(dir.join(file), src).unwrap();
+    };
+    let go = |n: usize| format!("class C{n}\n  def go; end\nend\n");
+    for n in 1..=299 {
+        put(&format!("app/f{n:03}.rb"), &go(n));
+    }
+    put(
+        "lib/deep/z.py",
+        "class Z:\n    def go(self):\n        pass\n",
+    );
+    put("lib/deep/go_go.rb", "class GoGo\nend\n");
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    // an unread edit in a file ranked low: a look at it would read this in
+    put("app/f250.rb", &format!("{}def looked_at; end\n", go(250)));
+
+    for (args, file, total) in [
+        (&["go", "lib"][..], "lib/deep/z.py", 2),
+        (&["go", "-x", "py"], "lib/deep/z.py", 1),
+        (&["class", "go"], "lib/deep/go_go.rb", 1),
+        (&["--show", "go", "lib"], "lib/deep/z.py", 2),
+        (&["go", "app", "-l", "1"], "app/f001.rb", 299),
+    ] {
+        let args = [args, &["-J", "-v"]].concat();
+        let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        assert_eq!(
+            (code, top_file(first_line(&out))),
+            (0, file.into()),
+            "{args:?}: {out}"
+        );
+        assert_eq!(json(first_line(&out))["total"], total, "{args:?}");
+        assert_eq!(err.matches(": recall").count(), 1, "{args:?}: {err}");
+    }
+    let args = ["looked_at", "-J", "--no-wait"];
+    let (code, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    assert_eq!(code, 2, "read a file it had no need to: {out}");
+    // which reads the edit in first
+    let (_, out, _) = rq_full(&db, &dir, &["-J", "-x", "py"], &NO_CHILD, Some("go\n"));
+    assert_eq!(top_file(&out), "lib/deep/z.py", "a batch's line");
+
+    // the live scan of a directory rq doesn't track, too
+    let loose = dir.join("lib");
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    for n in 1..=299 {
+        put(&format!("lib/app/f{n:03}.rb"), &go(n));
+    }
+    let db = dir.join("other.db");
+    let (code, out, err) = rq_full(&db, &loose, &["go", "-x", "py", "-J"], &NO_CHILD, None);
+    assert_eq!(
+        (code, top_file(first_line(&out))),
+        (0, "deep/z.py".into()),
+        "{out}{err}"
+    );
+}
+
 #[test]
 fn path_filter_accepts_absolute_and_relative_paths() {
     let (dir, db) = scratch("path-abs");

@@ -73,9 +73,9 @@ impl<'a> Fresh<'a> {
     /// Check what the first look didn't reach: what moved up in place of a hit
     /// that went is checked in turn, and `--show`'s [`Self::picks`] are read,
     /// where a body counts only when it's from the content the ranking read.
-    /// Else the search runs again. Each round looks further ahead than the
-    /// last, so a branch switch under thousands of matches takes a few searches,
-    /// not one for each `--limit`.
+    /// Else the search runs again. Each round after a change looks further ahead
+    /// than the last, so a branch switch under thousands of matches takes a few
+    /// searches, not one for each `--limit`.
     pub(super) fn check_shown(&mut self, store: &mut Store, asked: &Question, found: &mut Matches) {
         let mut ahead = 0;
         loop {
@@ -99,9 +99,11 @@ impl<'a> Fresh<'a> {
                     Bodies::Outdated => true,
                 }
             } else {
-                ahead = ahead.saturating_mul(4).max(64);
                 self.on_disk.revalidate(store, next)
             };
+            if outdated || !self.on_disk.unprintable.is_empty() {
+                ahead = ahead.saturating_mul(4).max(64);
+            }
             if outdated {
                 // the whole ranking, for the next round to look ahead in
                 self.search_again(store, asked, usize::MAX, found);
