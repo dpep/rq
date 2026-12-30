@@ -2096,9 +2096,6 @@ mod tests {
         assert!(scanned.is_empty(), "scanned on delete: {scanned:?}");
     }
 
-    /// 0.63.1 analyzed the index as it closed. Counted over one small file, its
-    /// statistics made the first search of a big repo scan every symbol for
-    /// each of its files, for minutes.
     #[test]
     fn an_open_does_not_wait_to_drop_statistics() {
         let dir = Scratch::new("stats-locked");
@@ -2120,6 +2117,9 @@ mod tests {
         assert_eq!(wait as u128, BUSY_WAIT.as_millis());
     }
 
+    /// 0.63.1 analyzed the index as it closed. Counted over one small file, its
+    /// statistics made the first search of a big repo scan every symbol for
+    /// each of its files, for minutes.
     #[test]
     fn no_statistics_reach_the_planner() {
         let dir = Scratch::new("stats");
