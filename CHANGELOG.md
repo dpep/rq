@@ -14,6 +14,9 @@ and aren't listed; see `git log` for those.
 - **`--show` prints the body of a definition indexed while it was looking.** When
   another rq read an edit in just as `--show` was about to report a miss, it printed
   the heading alone.
+- **`--show --anchor` keeps its order after an edit.** From a directory rq scans live,
+  an edited file in an indexed repo could drop below a match in a language the anchor
+  can't refer to.
 
 ## 0.63.1 — 2026-12-29
 

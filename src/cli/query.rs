@@ -275,11 +275,14 @@ impl<'a> Question<'a> {
         crate::search::search(store, self.args.query, current, only, &self.ctx, self.depth)
     }
 
-    /// Rank what a live scan found among what the index gave.
+    /// Rank what a live scan found among what the index gave. `reach`: whether
+    /// the anchor's reach split the matches `scanned` is from.
     pub(super) fn blend(&self, found: &mut Matches, scanned: Vec<Hit>, reach: bool) {
         let indexed = std::mem::take(&mut found.hits);
+        found.reach |= reach;
         let query = self.args.query;
-        found.hits = crate::search::merge(query, indexed, scanned, reach, self.depth, &self.ctx);
+        found.hits =
+            crate::search::merge(query, indexed, scanned, found.reach, self.depth, &self.ctx);
         found.total = found.total.max(found.hits.len());
     }
 
@@ -1025,8 +1028,7 @@ fn scan_live(asked: &Question, identity: Option<&str>, found: &mut Matches) -> O
     }
     let tree = crate::index::LiveTree::new(asked.root.as_deref()?, identity?.to_string());
     let (tail, cost) = live_fallback(&tree, asked.args.query, asked.depth, &asked.ctx);
-    let reach = found.reach || tail.reach;
-    asked.blend(found, tail.hits, reach);
+    asked.blend(found, tail.hits, tail.reach);
     Some(cost)
 }
 

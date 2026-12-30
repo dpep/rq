@@ -4541,6 +4541,40 @@ fn reach_is_decided_once_over_indexed_and_live_scanned_matches() {
     assert_eq!(top_file(&out), "c.ts", "{out}");
 }
 
+/// The live scan's rows are kept when an indexed file is searched for again, and
+/// with them that the anchor's reach had split the matches.
+#[test]
+fn searching_again_keeps_the_reach_a_live_scan_split() {
+    let (dir, db) = scratch("reach-again");
+    let (repo, loose) = (dir.join("repo"), dir.join("loose"));
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&loose).unwrap();
+    let settle = |n: u8| format!("export function settle() {{\n  return {n};\n}}\n");
+    let indexed = repo.join("b.ts");
+    fs::write(&indexed, settle(1)).unwrap();
+    git_init_commit(&repo);
+    rq(&db, &repo, &["--index"]);
+    // only the scan sees a language the anchor can't reach
+    fs::write(loose.join("c.ts"), settle(2)).unwrap();
+    fs::write(loose.join("c.rb"), "def settle\n  1\nend\n").unwrap();
+    fs::write(loose.join("d.ts"), "settle();\n").unwrap();
+
+    let args = ["--show", "settle", "-l", "0", "--anchor", "d.ts:1", "-J"];
+    let ranked = || {
+        let (code, out, err) = rq_full(&db, &loose, &args, &NO_CHILD, None);
+        assert_eq!(code, 0, "{err}");
+        let rows: Vec<_> = out.lines().map(json).collect();
+        (rows.iter().map(|r| r["file"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(ranked(), ["c.ts", "b.ts", "c.rb"]);
+    // under its old mtime, so it's found changed only when its body is read
+    let mtime = fs::metadata(&indexed).unwrap().modified().unwrap();
+    fs::write(&indexed, format!("// a\n{}", settle(1))).unwrap();
+    let file = fs::File::options().write(true).open(&indexed).unwrap();
+    file.set_modified(mtime).unwrap();
+    assert_eq!(ranked(), ["c.ts", "b.ts", "c.rb"]);
+}
+
 #[test]
 fn no_wait_outside_git_and_unindexed_is_a_plain_miss() {
     // nothing indexes a dir rq doesn't track: the live scan is the answer

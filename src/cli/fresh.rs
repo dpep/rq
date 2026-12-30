@@ -53,8 +53,7 @@ impl<'a> Fresh<'a> {
                 .filter(|h| h.source == crate::search::Source::Live)
                 .collect();
             if !scanned.is_empty() {
-                let reach = found.reach;
-                asked.blend(found, scanned, reach);
+                asked.blend(found, scanned, before.reach);
             }
         }
         self.on_disk.drop_gone(found);
