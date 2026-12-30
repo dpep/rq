@@ -47,6 +47,8 @@ and aren't listed; see `git log` for those.
   more there are. `also_in` in JSON says where, as before.
 - **`--show` mentions `-l N` when it lists exact matches** too many or too long to print,
   instead of only asking for a narrower query.
+- **`--show` says when it can't read a file** instead of printing a heading with nothing
+  under it. The other matches print, or the list when there are none.
 - **`--show -l 0` reads each file once.** 5,000 matches in one file took seconds.
 
 ## 0.63.0 — 2026-12-29

@@ -861,7 +861,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
             apply_gates(query, &mut hits);
             apply_post_filters(args, cwd.as_deref(), root, &mut hits);
             attach_confidence(&mut hits);
-            let picks = pick_shown(args, &hits);
+            let picks = pick_shown(args, &hits, &on_disk.unreadable);
             // with none picked, the list prints
             let listed = if picks.is_empty() { want } else { 0 };
             let next: Vec<_> = (picks.iter().map(|&i| &hits[i]))
@@ -869,6 +869,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                 .filter(|h| !on_disk.checked(h))
                 .collect();
             if next.is_empty() {
+                if on_disk.find_unreadable(picks.iter().map(|&i| &hits[i])) {
+                    continue;
+                }
                 break;
             }
             ahead = (ahead * 4).max(64);
@@ -1080,7 +1083,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
     let picks = if show && !provisional {
-        pick_shown(args, &hits)
+        pick_shown(args, &hits, &on_disk.unreadable)
     } else {
         Vec::new()
     };
@@ -1153,12 +1156,22 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         }
     } else {
         let printed = if picks.is_empty() {
-            render_hits(args, &hits, show)
+            render_hits(args, &hits, show && on_disk.unreadable.is_empty())
         } else {
             show_definitions(args, &mut hits, &left_out)
         };
         if let Err(failed) = printed {
             return failed.into();
+        }
+        if out == Output::Text && !on_disk.unreadable.is_empty() {
+            let mut files: Vec<&str> = on_disk.unreadable.iter().map(|(_, f)| &**f).collect();
+            files.sort_unstable();
+            let named = files[..files.len().min(3)].join(", ");
+            let rest = match files.len().saturating_sub(3) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            eprintln!("rq: can't read {named}{rest}, so nothing in it is printed");
         }
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
@@ -1922,6 +1935,8 @@ struct OnDisk {
     checked: HashSet<(String, String)>,
     /// Those of them deleted since the index read them.
     gone: HashSet<(String, String)>,
+    /// Those `--show` would print from and can't open.
+    unreadable: HashSet<(String, String)>,
 }
 
 impl OnDisk {
@@ -1972,6 +1987,21 @@ impl OnDisk {
         changed
     }
 
+    /// Note which of the files behind `hits` can't be opened. Returns true if
+    /// that finds any (so the caller picks again).
+    fn find_unreadable<'a>(
+        &mut self,
+        hits: impl IntoIterator<Item = &'a crate::search::Hit>,
+    ) -> bool {
+        let files: HashSet<_> = hits.into_iter().filter_map(Self::key).collect();
+        let before = self.unreadable.len();
+        self.unreadable.extend(
+            (files.into_iter())
+                .filter(|(root, file)| !crate::index::readable(&PathBuf::from(root).join(file))),
+        );
+        self.unreadable.len() > before
+    }
+
     /// Drop the hits in files found deleted, and take them off `total`.
     fn drop_gone(&self, hits: &mut Vec<crate::search::Hit>, total: &mut usize) {
         if self.gone.is_empty() {
@@ -1984,17 +2014,27 @@ impl OnDisk {
 }
 
 /// Which of `hits`, ranked, `--show` prints in full; none means it lists them.
-fn pick_shown(args: &SearchArgs, hits: &[crate::search::Hit]) -> Vec<usize> {
-    let first = if args.limited {
-        crate::search::first_exact(hits, args.want)
-    } else {
-        Vec::new()
-    };
-    if first.is_empty() {
-        crate::search::to_show(hits, args.want)
-    } else {
-        first
+/// A match in an `unreadable` file isn't printed: the next takes its place
+/// when the caller gave a number.
+fn pick_shown(
+    args: &SearchArgs,
+    hits: &[crate::search::Hit],
+    unreadable: &HashSet<(String, String)>,
+) -> Vec<usize> {
+    let mut picks = Vec::new();
+    let mut most = args.want;
+    if args.limited {
+        picks = crate::search::first_exact(hits, usize::MAX);
     }
+    if picks.is_empty() {
+        picks = crate::search::to_show(hits, args.want);
+        most = usize::MAX;
+    }
+    if !unreadable.is_empty() {
+        picks.retain(|&i| OnDisk::key(&hits[i]).is_none_or(|key| !unreadable.contains(&key)));
+    }
+    picks.truncate(most);
+    picks
 }
 
 #[cfg(test)]

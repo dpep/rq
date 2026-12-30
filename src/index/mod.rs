@@ -1617,7 +1617,7 @@ pub(crate) fn read_source(path: &Path) -> std::io::Result<String> {
 
 /// Whether an index pass could read `path`. One it can't is no change to
 /// take in: comparing it would read as "moved" on every query, forever.
-fn readable(path: &Path) -> bool {
+pub(crate) fn readable(path: &Path) -> bool {
     open_regular(path).is_ok()
 }
 

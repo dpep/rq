@@ -231,6 +231,9 @@ model, not leaking a language into `index`/`search`/scoring.
 - `rq --symbols FILE` — outline one file's definitions in line order (kind,
   parent, signature); a structural read of a file you're already at, not a
   ranked search. Honors `-k`/`-x` and `--json`/`--ndjson`
+- [ ] `--show` loose ends: a prefix match prints alone when the only exact ones are in
+      tests; a trailing comma (`--show a,`) is a plain name; `--explain` prints nothing with
+      a body; `--symbols` ignores `-l`
 
 ## Exploratory — semantic / association layer
 

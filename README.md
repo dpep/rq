@@ -282,6 +282,9 @@ A definition declared in several places (a reopened class, a property's getter a
 setter, a type's `impl From` blocks) is one match: its best declaration prints, stderr
 counts the rest, and `also_in` in JSON says where they are.
 
+A match in a file rq can't read isn't printed: stderr names the file, and with nothing
+else to print you get the list.
+
 Other exact matches are counted on stderr, with why each was left out, and as
 `not_shown` in JSON. With `--json`, one match is an object and several are
 an array; `--ndjson` prints one per line. `--open` and `--web` act on the top match.

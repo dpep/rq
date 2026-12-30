@@ -851,6 +851,36 @@ fn show_of_a_name_typed_with_a_capital_skips_the_lower_case_ones() {
 }
 
 #[test]
+fn show_says_which_match_it_could_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, db) = scratch("show-unreadable");
+    for class in ["Bill", "Cart"] {
+        let src = format!("class {class}\n  def settle\n    :{class}\n  end\nend\n");
+        fs::write(dir.join(format!("{class}.rb")), src).unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let locked = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(dir.join("Bill.rb"), locked).unwrap();
+
+    // the next one stands in for it, with a number or without
+    for limit in [&[][..], &["-l", "1"], &["-l", "0"]] {
+        let args = [&["--show", "settle"], limit].concat();
+        let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains(":Cart") && !out.contains("Bill"), "{out}");
+        assert!(err.contains("can't read Bill.rb"), "{limit:?}: {err}");
+        assert!(err.contains("1 more"), "{limit:?}: {err}");
+    }
+    // alone, it is listed rather than shown
+    let (code, out, err) = rq_full(&db, &dir, &["--show", "Bill"], &NO_CHILD, None);
+    assert_eq!((code, first_line(&out)), (0, "Bill.rb:1  class Bill"));
+    assert!(err.contains("can't read Bill.rb"), "{err}");
+    let (_, out) = rq(&db, &dir, &["--show", "Bill", "--json"]);
+    assert!(json(&out).is_array(), "the list's shape: {out}");
+}
+
+#[test]
 fn show_says_how_many_declarations_are_folded_into_one() {
     let (dir, db) = scratch("show-folded");
     for (file, body) in [
@@ -874,6 +904,22 @@ fn show_says_how_many_declarations_are_folded_into_one() {
     }
     let (_, _, err) = rq_full(&db, &dir, &["--show", "Order"], &[], None);
     assert_eq!(err, "");
+
+    // a migration's own copy isn't one of them: it prints, or is left out
+    fs::create_dir_all(dir.join("db/migrate")).unwrap();
+    let copy = "module Shop\n  class Cart\n    :migrating\n  end\nend\n";
+    fs::write(dir.join("db/migrate/20200102030405_fill_carts.rb"), copy).unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "Cart"], &[], None);
+    assert!(!out.contains(":migrating"), "{out}");
+    assert!(
+        err.contains("1 more for") && err.contains("2 more decl"),
+        "{err}"
+    );
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "Cart", "-l", "0"], &[], None);
+    assert!(out.contains(":migrating"), "{out}");
+    assert!(err.contains("2 more decl"), "{err}");
 }
 
 #[test]

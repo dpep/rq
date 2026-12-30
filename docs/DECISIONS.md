@@ -510,7 +510,7 @@ wait on another process. The mechanism inside SQLite and the kernel wasn't pinne
 doesn't need to be: nothing about the write made it cheaper, so the fix is to move it.
 
 *What was built.* The ranked list counts its search after printing, before the warm child
-is spawned. A miss counts after its answer too, and `--show` since D79. `--open` and
+is spawned. A miss counts after its answer too, and `--show` since D80. `--open` and
 `--web` still count before they fork, since they leave by their own exits and `--open`
 `exec`s. D7's objection, a
 count split across exits, now covers only those rare exits (none of the 349 searches in
@@ -5407,3 +5407,28 @@ them at the cost of a second rule for one repo. Also Alembic's `versions/` (hash
 data scripts outside a migration directory (forem's `lib/data_update_scripts/`).
 
 *Reverses if:* a project numbers product files in such a directory.
+
+## D80 — `--show` checks all it prints, then leaves by the list's exit
+
+**Adopted**, 2026-12-29. A search revalidates its top hits and ranks again once, which was
+enough while `--show` printed only the first. Printing several from a full ranking (D77),
+it printed what had moved up unchecked: wrong lines after an edit, a bare heading after a
+delete.
+
+*The rule.* Check the files of what would print, pick again, and stop when every pick is
+from a checked file. After the first round each looks further down the ranking (64, 256,
+…), and a round's files are refreshed with one walk and one write. With 3,000 of 4,000
+matches renamed, `-l 1` takes about a second; one file at a time took 29.
+
+*What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
+`stat` for each file left out. A definition renamed or added in a file that wasn't
+printed is counted as the index has it: reading every one would make `-l 1` cost what
+`-l 0` does. The next search is right, since `--show` now hands a moved worktree to the
+warm child as the list does.
+
+*Not covered:* the plain list, `--open` and `--web` still check only the first `--limit`
+(at least 2) and don't check what moves up. And a deleted file drops the whole match when
+it held the best of several folded declarations, until the index catches up.
+
+*Reverses if:* the rounds show up in `--profile` on an unchanged tree, where there should
+be one.
