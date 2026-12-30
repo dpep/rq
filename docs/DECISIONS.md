@@ -5442,7 +5442,8 @@ only look ahead in what was ranked, and the index still ranks what a deleted fil
 since confidence is measured against it. When another writer holds the index, a row
 that moves up is only looked for on disk. On an unchanged tree there is one search and no
 further `stat`: every row in the window was checked by the first look, bar those a filter
-let up into it.
+let up into it. A filtered search's first look takes in 200 of the ranking, since what it
+keeps may be anywhere there: an edited file below the window is read in, not missed.
 
 *What may print.* A row carries the hash of the content its lines count in, from the
 `files` row the search joins anyway, and its signature and body are filled only from bytes

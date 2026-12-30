@@ -190,7 +190,12 @@ impl<'a> Question<'a> {
         // One deeper than asked: confidence is a comparison against the
         // runner-up, so normalizing over the returned window made `-l 1` read
         // 1.0 every time — and that reading is what gates `--show`.
-        let top = args.want.max(2);
+        // A filter may keep any of the ranking, so more of it is looked at.
+        let top = if args.filters() {
+            args.want.saturating_mul(20).max(FILTERED_LOOK)
+        } else {
+            args.want.max(2)
+        };
         Question {
             args,
             root: root.map(PathBuf::from),

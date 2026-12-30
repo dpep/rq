@@ -862,13 +862,13 @@ fn a_change_is_looked_past_and_no_further_than_it_need_be() {
         assert_eq!(code, 0, "{err}");
         json(first_line(&out))["total"].as_u64().unwrap()
     };
-    let forms = [&[][..], &["--show"], &["-k", "method"]];
+    let forms = [&[][..], &["--show"]];
     fs::remove_file(file(100)).unwrap();
-    assert_eq!(forms.map(total), [100; 3], "nothing under the first look");
+    assert_eq!(forms.map(total), [100; 2], "nothing under the first look");
     fs::remove_file(file(1)).unwrap();
-    assert_eq!(forms.map(total), [99; 3], "nothing in the 64 past it");
+    assert_eq!(forms.map(total), [99; 2], "nothing in the 64 past it");
     fs::remove_file(file(8)).unwrap();
-    assert_eq!(forms.map(total), [97; 3], "which has it look past those");
+    assert_eq!(forms.map(total), [97; 2], "which has it look past those");
 }
 
 /// Confidence is over the runner-up, so one that's gone can't lower it: a cut
@@ -3273,6 +3273,24 @@ fn a_filter_keeps_a_match_by_whichever_declaration_it_holds() {
     assert_eq!(row(&[]), ("lib/cart.rb".into(), 1.into()));
     assert_eq!(row(&["app"]), ("app/patch.rb".into(), 1.into()));
     assert_eq!(row(&["lib"]), ("lib/cart.rb".into(), 1.into()));
+}
+
+/// An edit to a file no window reaches is read in all the same when a filter
+/// asks: here it's what makes the miss definitive.
+#[test]
+fn a_filtered_miss_reads_an_edit_ranked_below_the_window() {
+    let (dir, db) = scratch("filter-edit");
+    for n in 1..=50 {
+        let src = format!("class C{n:02}\n  def go; end\nend\n");
+        fs::write(dir.join(format!("c{n:02}.rb")), src).unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let edited = "# a\nclass C40\n  def go; end\nend\n";
+    fs::write(dir.join("c40.rb"), edited).unwrap();
+    let args = ["go", "-k", "class", "-J", "--no-wait"];
+    let (code, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    assert_eq!(code, 1, "{out}");
 }
 
 /// 299 better-ranked matches elsewhere don't hide the one the filter keeps,
