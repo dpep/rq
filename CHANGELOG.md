@@ -32,11 +32,13 @@ and aren't listed; see `git log` for those.
 - **Asked from inside `module Admin`, `Account#open?` is `Admin::Account`'s again.**
   0.63.0 put the top-level one first even with `--anchor` there.
 - **A directory rq hasn't indexed ranks a name typed in full as an indexed one does.**
-- **`--show` checks every definition it prints against the file.** After an edit,
-  rename or delete it could print the wrong lines, or a heading with nothing under
-  it, when the first matches were in changed files, and asking again didn't help.
+- **`--show` prints a definition only from the content its line numbers came from.** After
+  an edit, rename or delete, a branch switch, or with several rq running at once, it could
+  print the wrong lines, or a heading with nothing under it. It now searches again when a
+  file has changed.
 - **A file rq read while it was being rewritten isn't taken for an empty one.** Its
   definitions could stay missing until the next edit.
+- **Deleted files stay out of the list while another process is writing the index.**
 - **`not_shown`, and the count on stderr, leave out files deleted since the index**, up to
   300 files of matches. A definition renamed in a file `--show` didn't print still counts
   until the index reads that file.
@@ -45,13 +47,15 @@ and aren't listed; see `git log` for those.
   definitions added since the index. As elsewhere, the next search has them.
 - **`--show OK` doesn't print methods named `ok`.** A name typed with a capital skips the
   ones without, as it already did with `-l N` and in the count of what was left out.
-- **`--show` counts the declarations it folds together.** A reopened class, or a
-  property's getter and setter, prints one declaration, and stderr now says how many
-  more there are. `also_in` in JSON says where, as before.
+- **`--show` counts the declarations it folds together.** A nested class reopened in
+  several files, or a property's getter and setter, prints one declaration, and stderr
+  now says how many more there are. `also_in` in JSON says where, as before. A top-level
+  class reopened in several files still prints each.
 - **`--show` mentions `-l N` when it lists exact matches** too many or too long to print,
   instead of only asking for a narrower query.
-- **`--show` says when it can't read a file** instead of printing a heading with nothing
-  under it. The other matches print, or the list when there are none.
+- **`--show` says which file it can't print from, and why,** instead of printing a heading
+  with nothing under it. The other matches print, or the list when there are none. The
+  note is on stderr in text output only.
 - **`--show -l 0` reads each file once.** 5,000 matches in one file took seconds.
 
 ## 0.63.0 — 2026-12-29

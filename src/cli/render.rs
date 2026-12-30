@@ -96,28 +96,66 @@ pub(super) fn clear_progress() {
     let _ = std::io::stderr().flush();
 }
 
+/// Why a hit's text couldn't be read from its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoText {
+    /// The file is gone from a checkout that's there.
+    Gone,
+    Unreadable,
+    /// It holds other content than the hit's lines count in.
+    Changed,
+}
+
 /// Fill each hit's definition line, and with `bodies` its full source, reading
-/// each file once: one can hold thousands of the matches. Best-effort.
-pub(super) fn read_definitions(hits: &mut [crate::search::Hit], bodies: bool) {
-    let mut by_file: HashMap<PathBuf, Vec<&mut crate::search::Hit>> = HashMap::new();
+/// each file once: one can hold thousands of the matches. Only ever from the
+/// content the hit was read from, whoever has changed the file or the index
+/// since. Returns the files, by checkout root and path, that had none to give
+/// for some hit.
+pub(super) fn read_definitions<'a>(
+    hits: impl IntoIterator<Item = &'a mut crate::search::Hit>,
+    bodies: bool,
+) -> Vec<((String, String), NoText)> {
+    let mut by_file: HashMap<(String, String), Vec<&mut crate::search::Hit>> = HashMap::new();
     for hit in hits {
         if let Some(root) = &hit.root {
-            let path = std::path::Path::new(root).join(&hit.file);
-            by_file.entry(path).or_default().push(hit);
+            let file = (root.clone(), hit.file.clone());
+            by_file.entry(file).or_default().push(hit);
         }
     }
-    for (path, hits) in by_file {
-        let Ok(source) = crate::index::read_source(&path) else {
-            continue;
+    let mut without = Vec::new();
+    for (file, hits) in by_file {
+        let root = std::path::Path::new(&file.0);
+        let source = match crate::index::read_source(&root.join(&file.1)) {
+            Ok(source) => source,
+            Err(e) => {
+                let gone = e.kind() == std::io::ErrorKind::NotFound && root.is_dir();
+                let why = if gone {
+                    NoText::Gone
+                } else {
+                    NoText::Unreadable
+                };
+                without.push((file, why));
+                continue;
+            }
         };
+        let content = Some(crate::index::content_id(&source));
         let lines: Vec<&str> = source.lines().collect();
+        let mut changed = false;
         for hit in hits {
+            if hit.content != content {
+                changed = true;
+                continue;
+            }
             hit.signature = signature_in(&lines, hit.line);
             if bodies {
                 hit.body = span_in(&lines, hit.line, hit.end_line.unwrap_or(hit.line));
             }
         }
+        if changed {
+            without.push((file, NoText::Changed));
+        }
     }
+    without
 }
 
 /// One stream, many questions: a row tagged with the query it answers, the

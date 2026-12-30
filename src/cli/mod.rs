@@ -185,8 +185,10 @@ struct Cli {
     ///
     /// Good matches that together run past 100 lines, or number more than 10,
     /// are listed instead. `--limit N` prints the first N exact matches whatever
-    /// their length. A definition declared in several places prints its best
-    /// declaration and counts the rest on stderr. Pipe it to a pager: `rq --show foo | less`.
+    /// their length. A nested class reopened in other files, or a getter and
+    /// its setter, prints its best declaration and counts the rest on stderr;
+    /// a top-level class prints from each file that opens it. Pipe it to a
+    /// pager: `rq --show foo | less`.
     /// JSON adds a `body` field. Several names, comma-separated, are each
     /// answered in turn: `rq --show foo,bar src/x.rs`.
     #[arg(help_heading = "Output", long, conflicts_with_all = ["open", "web", "mode"])]

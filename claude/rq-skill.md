@@ -38,8 +38,10 @@ exact matches it left out; drop `--show` to list them, or name the owner
 `-l N` prints the first N exact matches instead, however long or close: `-l 2` for
 two candidates or a runner-up. Don't add `-l 1` out of habit: it prints one of
 several with only `not_shown` to say so. A definition declared in several places (a
-reopened class, a getter and its setter) prints its best declaration only: `also_in`
-has the `file:line` of the others.
+nested class reopened in other files, a getter and its setter) prints its best
+declaration only: `also_in` has the `file:line` of the others. A top-level class
+reopened in several files prints each. A match rq can't read is left out and counted
+in `not_shown`; only stderr's text says which file and why.
 
 ```sh
 rq WidgetProcessor --show --json
@@ -99,7 +101,7 @@ rq.
   matters, ask again once indexing finishes (`hint` says how).
 - Fields that don't apply (`parent`, `visibility`, `end_line`, `singleton`, …) are omitted,
   never `null`. `declarations` and `also_in` appear when one name is declared in
-  several places (a reopened module) and rq folded them into one result.
+  several places (a reopened nested module) and rq folded them into one result.
 
 ## Misses and errors
 

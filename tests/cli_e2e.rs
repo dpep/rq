@@ -869,15 +869,97 @@ fn show_says_which_match_it_could_not_read() {
         let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
         assert_eq!(code, 0, "{err}");
         assert!(out.contains(":Cart") && !out.contains("Bill"), "{out}");
-        assert!(err.contains("can't read Bill.rb"), "{limit:?}: {err}");
+        assert!(err.contains("Bill.rb (unreadable)"), "{limit:?}: {err}");
         assert!(err.contains("1 more"), "{limit:?}: {err}");
     }
     // alone, it is listed rather than shown
     let (code, out, err) = rq_full(&db, &dir, &["--show", "Bill"], &NO_CHILD, None);
     assert_eq!((code, first_line(&out)), (0, "Bill.rb:1  class Bill"));
-    assert!(err.contains("can't read Bill.rb"), "{err}");
+    assert!(err.contains("Bill.rb (unreadable)"), "{err}");
     let (_, out) = rq(&db, &dir, &["--show", "Bill", "--json"]);
     assert!(json(&out).is_array(), "the list's shape: {out}");
+}
+
+#[test]
+fn show_prints_nothing_from_a_file_the_index_no_longer_follows() {
+    let settle = |n: u8| format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
+    // edited, then ignored; or swapped for a link: no refresh reads it again
+    let ignored = |dir: &Path| {
+        fs::write(dir.join("c1.rb"), format!("# a\n# b\n{}", settle(1))).unwrap();
+        fs::write(dir.join(".gitignore"), "c1.rb\n").unwrap();
+    };
+    let linked = |dir: &Path| {
+        fs::write(dir.join("other.txt"), format!("# a\n# b\n{}", settle(1))).unwrap();
+        fs::remove_file(dir.join("c1.rb")).unwrap();
+        std::os::unix::fs::symlink("other.txt", dir.join("c1.rb")).unwrap();
+    };
+    for change in [&ignored as &dyn Fn(&Path), &linked] {
+        let (dir, db) = scratch("show-unfollowed");
+        for n in 1..=2 {
+            fs::write(dir.join(format!("c{n}.rb")), settle(n)).unwrap();
+        }
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        change(&dir);
+        for limit in [&[][..], &["-l", "1"]] {
+            let args = [&["--show", "settle"], limit].concat();
+            let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+            assert_eq!(code, 0, "{err}");
+            assert!(out.contains(":body2") && !out.contains("c1.rb"), "{out}");
+            assert!(err.contains("c1.rb (changed"), "{err}");
+        }
+        // alone, it is listed, without a line that isn't its own
+        let args = ["--show", "C1#settle", "-J"];
+        let (_, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        let row = json(&out);
+        assert_eq!(row["file"], "c1.rb", "{out}");
+        assert!(
+            row.get("body").is_none() && row.get("signature").is_none(),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn a_locked_index_still_leaves_deleted_files_out() {
+    let (dir, db) = scratch("locked-refresh");
+    for n in 1..=4 {
+        let src = format!("class C{n}\n  def settle\n    :body{n}\n  end\nend\n");
+        fs::write(dir.join(format!("c{n}.rb")), src).unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let edited = "# a\n# b\nclass C1\n  def settle\n    :body1\n  end\nend\n";
+    fs::write(dir.join("c1.rb"), edited).unwrap();
+    fs::remove_file(dir.join("c2.rb")).unwrap();
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let (_, out, _) = rq_full(&db, &dir, &["settle", "-J", "--no-wait"], &NO_CHILD, None);
+    assert!(out.contains("c1.rb") && !out.contains("c2.rb"), "{out}");
+    // what changed can't be read in, so it isn't printed by its old lines
+    let args = ["--show", "settle", "--no-wait"];
+    let (_, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    assert!(out.contains(":body3") && out.contains(":body4"), "{out}");
+    assert!(!out.contains("c1.rb") && !out.contains("c2.rb"), "{out}");
+    assert!(err.contains("c1.rb (changed"), "{err}");
+}
+
+#[test]
+fn a_migration_gives_way_to_its_own_checkout_only() {
+    let (dir, db) = scratch("support-across");
+    let (mine, theirs) = (dir.join("mine"), dir.join("theirs"));
+    fs::create_dir_all(mine.join("db/migrate")).unwrap();
+    fs::create_dir_all(theirs.join("lib")).unwrap();
+    let src = "class FillCarts\n  def up; end\nend\n";
+    fs::write(mine.join("db/migrate/20200102030405_fill_carts.rb"), src).unwrap();
+    fs::write(theirs.join("lib/fill_carts.rb"), src).unwrap();
+    for repo in [&mine, &theirs] {
+        git_init_commit(repo);
+        rq(&db, repo, &["--index"]);
+    }
+    let (_, out) = rq(&db, &mine, &["FillCarts", "-a", "-J"]);
+    assert!(top_file(&out).contains("db/migrate"), "{out}");
 }
 
 #[test]
@@ -6846,21 +6928,4 @@ fn rq_open_offers_the_picker_only_result_lines() {
         opened.ends_with(&format!("/{loc}")),
         "{opened:?} for {picked:?}"
     );
-}
-
-#[test]
-fn a_migration_gives_way_to_its_own_checkout_only() {
-    let (dir, db) = scratch("support-across");
-    let (mine, theirs) = (dir.join("mine"), dir.join("theirs"));
-    fs::create_dir_all(mine.join("db/migrate")).unwrap();
-    fs::create_dir_all(theirs.join("lib")).unwrap();
-    let src = "class FillCarts\n  def up; end\nend\n";
-    fs::write(mine.join("db/migrate/20200102030405_fill_carts.rb"), src).unwrap();
-    fs::write(theirs.join("lib/fill_carts.rb"), src).unwrap();
-    for repo in [&mine, &theirs] {
-        git_init_commit(repo);
-        rq(&db, repo, &["--index"]);
-    }
-    let (_, out) = rq(&db, &mine, &["FillCarts", "-a", "-J"]);
-    assert!(top_file(&out).contains("db/migrate"), "{out}");
 }

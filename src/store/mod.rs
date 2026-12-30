@@ -57,12 +57,28 @@ pub(crate) struct SymbolRow {
     pub stub: bool,
     /// Belongs to the type, not its instances ([`Symbol::singleton`]).
     pub singleton: bool,
+    /// The file's content the lines count in, as [`crate::index::content_id`]
+    /// has it.
+    pub content: Option<u64>,
+}
+
+/// A stored `content_hash` as [`crate::index::content_id`]; a requeued file
+/// keeps the hash its rows came from behind a `stale:` mark.
+pub(crate) fn content_of(hash: &str) -> Option<u64> {
+    let hash = hash.strip_prefix("stale:").unwrap_or(hash);
+    u64::from_str_radix(hash, 16).ok()
 }
 
 impl SymbolRow {
     /// A row for a symbol parsed live rather than read from the index — the
     /// same shape, with no file times, from no stored checkout ([`LIVE`]).
-    pub(crate) fn live(s: Symbol, repo_identity: &str, root: &str, generated: bool) -> Self {
+    pub(crate) fn live(
+        s: Symbol,
+        repo_identity: &str,
+        root: &str,
+        generated: bool,
+        content: Option<u64>,
+    ) -> Self {
         SymbolRow {
             name: s.name,
             kind: s.kind.as_str().to_string(),
@@ -81,6 +97,7 @@ impl SymbolRow {
             stub: s.stub,
             singleton: s.singleton,
             generated,
+            content,
         }
     }
 }
@@ -93,7 +110,7 @@ pub(crate) const LIVE: i64 = -1;
 /// by [`row_to_candidate`].
 const CANDIDATE_COLS: &str = "s.id, s.name, s.kind, s.language, fi.path, s.line, \
     s.end_line, s.parent, s.repository_id, r.identity, cf.mtime, cf.git_ts, s.visibility, \
-    fi.generated, s.stub, cf.checkout_id, co.root_path, s.singleton";
+    fi.generated, s.stub, cf.checkout_id, co.root_path, s.singleton, fi.content_hash";
 /// A symbol row once per checkout that maps its version: the checkout's map is
 /// what scopes a search to the tree it's asked from.
 const CANDIDATE_FROM: &str = "FROM symbols s \
@@ -1863,6 +1880,7 @@ fn row_to_candidate(r: &rusqlite::Row) -> Result<(i64, SymbolRow)> {
             checkout_id: r.get(15)?,
             root: r.get(16)?,
             singleton: r.get(17)?,
+            content: content_of(r.get_ref(18)?.as_str()?),
         },
     ))
 }

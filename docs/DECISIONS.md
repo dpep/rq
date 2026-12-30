@@ -5408,7 +5408,7 @@ data scripts outside a migration directory (forem's `lib/data_update_scripts/`).
 
 *Reverses if:* a project numbers product files in such a directory.
 
-## D80 — `--show` checks all it prints, then leaves by the list's exit
+## D80 — `--show` prints only from the content it ranked, then leaves by the list's exit
 
 **Adopted**, 2026-12-29. A search revalidates its top hits and ranks again once, which was
 enough while `--show` printed only the first. Printing several from a full ranking (D77),
@@ -5419,6 +5419,16 @@ delete.
 from a checked file. After the first round each looks further down the ranking (64, 256,
 …), and a round's files are refreshed with one walk and one write. With 3,000 of 4,000
 matches renamed, `-l 1` takes about a second; one file at a time took 29.
+
+*What may print.* A row carries the hash of the content its lines count in, from the
+`files` row the search joins anyway, and its signature and body are filled only from bytes
+with that hash. "Checked" isn't enough: another rq, or the warm child, can index a new
+branch between this process's search and its check, and the file then reads as unchanged
+against rows that are already old. That printed wrong lines in 18 of 60 switches. On a
+mismatch the file is refreshed and the search runs again; the third time it is left out,
+and at once when another writer holds the index. `store.data_version()` would have said
+that something was written, but not a file the index no longer follows (ignored since, or
+now a symlink), nor an edit between the check and the read.
 
 *An mtime taken mid-write.* A file rewritten in place is empty for a moment, and on APFS
 can keep that moment's mtime once whole. So the stat comes before the read, and an empty
@@ -5434,7 +5444,8 @@ printed is counted as the index has it: reading every one would make `-l 1` cost
 warm child as the list does.
 
 *Not covered:* the plain list, `--open` and `--web` still check only the first `--limit`
-(at least 2) and don't check what moves up. And a deleted file drops the whole match when
+(at least 2) and don't check what moves up; the list omits `signature` for a row whose
+file no longer matches. And a deleted file drops the whole match when
 it held the best of several folded declarations, until the index catches up.
 
 *Reverses if:* the rounds show up in `--profile` on an unchanged tree, where there should

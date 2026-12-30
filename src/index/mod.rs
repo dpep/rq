@@ -1619,7 +1619,7 @@ pub(crate) fn read_source(path: &Path) -> std::io::Result<String> {
 
 /// Whether an index pass could read `path`. One it can't is no change to
 /// take in: comparing it would read as "moved" on every query, forever.
-pub(crate) fn readable(path: &Path) -> bool {
+fn readable(path: &Path) -> bool {
     open_regular(path).is_ok()
 }
 
@@ -1985,6 +1985,9 @@ pub(crate) enum Refresh {
     Unchanged,
     /// File changed; its symbols were re-extracted.
     Updated,
+    /// File changed, and the index couldn't take it in: another writer holds
+    /// the database.
+    Unwritten,
     /// Gone from a root that's there (a branch switch deleted it): kept in the
     /// index all the same, for a pass to reconcile, but no answer now.
     Missing,
@@ -2549,7 +2552,7 @@ pub(crate) fn refresh_files(
         if store.file_unchanged(checkout.id, rel, &hash)? {
             // touched, not edited: remember the new mtime so the next check stats
             // instead of reading it again
-            store.set_file_mtime(checkout.id, rel, mtime, &hash)?;
+            let _ = store.set_file_mtime(checkout.id, rel, mtime, &hash);
             continue;
         }
         let ext = path
@@ -2574,7 +2577,15 @@ pub(crate) fn refresh_files(
         outcomes[i] = Refresh::Updated;
     }
     if !updated.is_empty() {
-        store.replace_files(checkout, &updated)?;
+        if let Err(e) = store.replace_files(checkout, &updated) {
+            crate::trace!("refresh: {} file(s) not written: {e}", updated.len());
+            for outcome in &mut outcomes {
+                if *outcome == Refresh::Updated {
+                    *outcome = Refresh::Unwritten;
+                }
+            }
+            return Ok(outcomes);
+        }
         // Off the sweep path, a changed file is most likely an edit in progress;
         // if it's later discarded, the staleness check has to know to look.
         let _ = store.note_edited_files(checkout.id, updated.iter().map(|f| f.path.as_str()));
@@ -2616,9 +2627,11 @@ pub(crate) fn current_definitions(
         return Vec::new();
     }
     let generated = is_generated(&source);
+    let content = Some(content_id(&source));
+    let root = root.to_string_lossy();
     on_parse_stack(|| plugin.extract(rel, &source))
         .into_iter()
-        .map(|s| crate::store::SymbolRow::live(s, identity, &root.to_string_lossy(), generated))
+        .map(|s| crate::store::SymbolRow::live(s, identity, &root, generated, content))
         .collect()
 }
 
@@ -2706,11 +2719,16 @@ fn git_paths(root: &Path, args: &[&str]) -> Vec<String> {
 }
 
 fn content_hash(source: &str) -> String {
+    format!("{:016x}", content_id(source))
+}
+
+/// Which content of a file this is: what its rows' line numbers count in.
+pub(crate) fn content_id(source: &str) -> u64 {
     // DefaultHasher uses fixed keys, so this is stable across runs — enough for
     // change detection (not cryptographic).
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    hasher.finish()
 }
 
 fn file_mtime(path: &Path) -> Option<i64> {

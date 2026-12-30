@@ -849,11 +849,11 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         live_scan = Some(cost);
     }
 
-    // What moved up in place of a hit that went is checked in turn: `--show`
-    // prints a file's lines by number, so every one it prints is of a file
-    // that was checked. Each round looks further ahead than the last, so a
-    // branch switch under thousands of matches takes a few searches, not one
-    // for each `limit` of them.
+    // What moved up in place of a hit that went is checked in turn, and what
+    // `--show` picks is read: a body counts only when it's from the content
+    // the ranking read ([`read_definitions`]), else the search runs again.
+    // Each round looks further ahead than the last, so a branch switch under
+    // thousands of matches takes a few searches, not one for each `limit`.
     if show {
         let mut ahead = 0;
         loop {
@@ -861,24 +861,27 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
             apply_gates(query, &mut hits);
             apply_post_filters(args, cwd.as_deref(), root, &mut hits);
             attach_confidence(&mut hits);
-            let picks = pick_shown(args, &hits, &on_disk.unreadable);
+            let picks = pick_shown(args, &hits, &on_disk.unprintable);
             // with none picked, the list prints
             let listed = if picks.is_empty() { want } else { 0 };
             let next: Vec<_> = (picks.iter().map(|&i| &hits[i]))
                 .chain(hits.iter().take(listed.max(ahead)))
                 .filter(|h| !on_disk.checked(h))
                 .collect();
-            if next.is_empty() {
-                if on_disk.find_unreadable(picks.iter().map(|&i| &hits[i])) {
-                    continue;
+            let outdated = if next.is_empty() {
+                match on_disk.read_bodies(&mut hits, &picks) {
+                    Bodies::Read => break,
+                    Bodies::PickOthers => false,
+                    Bodies::Outdated => true,
                 }
-                break;
-            }
-            ahead = (ahead * 4).max(64);
-            let gone = on_disk.gone.len();
-            let changed = on_disk.revalidate(store, next);
-            // the gates dropped what a hit now gone outranked
-            if (changed || on_disk.gone.len() > gone)
+            } else {
+                ahead = (ahead * 4).max(64);
+                let gone = on_disk.gone.len();
+                let changed = on_disk.revalidate(store, next);
+                // the gates dropped what a hit now gone outranked
+                changed || on_disk.gone.len() > gone
+            };
+            if outdated
                 && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
             {
                 total = m.total;
@@ -1083,7 +1086,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
     let picks = if show && !provisional {
-        pick_shown(args, &hits, &on_disk.unreadable)
+        pick_shown(args, &hits, &on_disk.unprintable)
     } else {
         Vec::new()
     };
@@ -1130,10 +1133,15 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     }
 
     // Attach each result's definition line (e.g. `def perform(refund)`) — shown
-    // in text output and carried in JSON — and what `--show` prints. Cheap:
-    // only the displayed results.
+    // in text output and carried in JSON. Cheap: only the displayed results.
+    // What `--show` prints has been read already.
     let _signatures_span = crate::profile::span("signatures");
-    read_definitions(&mut hits, !picks.is_empty());
+    if picks.is_empty() {
+        for hit in &mut hits {
+            hit.body = None;
+        }
+        read_definitions(&mut hits, false);
+    }
     drop(_signatures_span);
 
     // --open/--web: pick the best match (prompting on a TTY with several) and
@@ -1161,22 +1169,24 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         }
     } else {
         let printed = if picks.is_empty() {
-            render_hits(args, &hits, show && on_disk.unreadable.is_empty())
+            render_hits(args, &hits, show && on_disk.unprintable.is_empty())
         } else {
             show_definitions(args, &mut hits, &left_out)
         };
         if let Err(failed) = printed {
             return failed.into();
         }
-        if out == Output::Text && !on_disk.unreadable.is_empty() {
-            let mut files: Vec<&str> = on_disk.unreadable.iter().map(|(_, f)| &**f).collect();
+        if out == Output::Text && !on_disk.unprintable.is_empty() {
+            let mut files: Vec<String> = (on_disk.unprintable.iter())
+                .map(|((_, file), why)| format!("{file} ({why})"))
+                .collect();
             files.sort_unstable();
             let named = files[..files.len().min(3)].join(", ");
             let rest = match files.len().saturating_sub(3) {
                 0 => String::new(),
                 n => format!(" and {n} more"),
             };
-            eprintln!("rq: can't read {named}{rest}, so nothing in it is printed");
+            eprintln!("rq: nothing printed from {named}{rest}");
         }
         if out == Output::Text
             && let Some(note) = hits.first().and_then(|h| warming_note(h, here.as_deref()))
@@ -1944,9 +1954,27 @@ struct OnDisk {
     checked: HashSet<(String, String)>,
     /// Those of them deleted since the index read them.
     gone: HashSet<(String, String)>,
-    /// Those `--show` would print from and can't open.
-    unreadable: HashSet<(String, String)>,
+    /// Those `--show` would print from and can't, and why.
+    unprintable: HashMap<(String, String), &'static str>,
+    /// How often each held other content than the index's rows for it.
+    outdated: HashMap<(String, String), u8>,
+    /// Another writer holds the index: nothing more is refreshed, rather than
+    /// wait for it file after file.
+    blocked: bool,
 }
+
+/// What reading the bodies of the matches picked came to.
+enum Bodies {
+    Read,
+    /// Some file can't be printed from: pick without it.
+    PickOthers,
+    /// Some file isn't as the ranking has it: search again.
+    Outdated,
+}
+
+/// How many times `--show` searches again for a file whose content isn't what
+/// its rows were read from, before it leaves the file out.
+const OUTDATED_TRIES: u8 = 3;
 
 impl OnDisk {
     fn key(hit: &crate::search::Hit) -> Option<(String, String)> {
@@ -1969,7 +1997,7 @@ impl OnDisk {
     ) -> bool {
         let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
         for (root, file) in hits.into_iter().filter_map(Self::key) {
-            if self.checked.insert((root.clone(), file.clone())) {
+            if self.checked.insert((root.clone(), file.clone())) && !self.blocked {
                 by_root.entry(root).or_default().push(file);
             }
         }
@@ -1986,6 +2014,11 @@ impl OnDisk {
             for (file, outcome) in files.into_iter().zip(outcomes) {
                 match outcome {
                     crate::index::Refresh::Updated => changed = true,
+                    // the other writer may have read it in
+                    crate::index::Refresh::Unwritten => {
+                        self.blocked = true;
+                        changed = true;
+                    }
                     crate::index::Refresh::Missing => {
                         self.gone.insert((root.clone(), file));
                     }
@@ -1996,19 +2029,38 @@ impl OnDisk {
         changed
     }
 
-    /// Note which of the files behind `hits` can't be opened. Returns true if
-    /// that finds any (so the caller picks again).
-    fn find_unreadable<'a>(
-        &mut self,
-        hits: impl IntoIterator<Item = &'a crate::search::Hit>,
-    ) -> bool {
-        let files: HashSet<_> = hits.into_iter().filter_map(Self::key).collect();
-        let before = self.unreadable.len();
-        self.unreadable.extend(
-            (files.into_iter())
-                .filter(|(root, file)| !crate::index::readable(&PathBuf::from(root).join(file))),
-        );
-        self.unreadable.len() > before
+    /// Fill in the bodies of `picks`, where their files are as the ranking has
+    /// them.
+    fn read_bodies(&mut self, hits: &mut [crate::search::Hit], picks: &[usize]) -> Bodies {
+        let picked = (hits.iter_mut().enumerate())
+            .filter(|(i, _)| picks.binary_search(i).is_ok())
+            .map(|(_, h)| h);
+        let mut then = Bodies::Read;
+        for (file, why) in read_definitions(picked, true) {
+            let why = match why {
+                NoText::Unreadable => "unreadable",
+                NoText::Gone => {
+                    self.gone.insert(file);
+                    then = Bodies::Outdated;
+                    continue;
+                }
+                NoText::Changed => {
+                    let tries = self.outdated.entry(file.clone()).or_default();
+                    *tries += 1;
+                    if *tries < OUTDATED_TRIES && !self.blocked {
+                        self.checked.remove(&file);
+                        then = Bodies::Outdated;
+                        continue;
+                    }
+                    "changed since rq indexed it"
+                }
+            };
+            self.unprintable.insert(file, why);
+            if matches!(then, Bodies::Read) {
+                then = Bodies::PickOthers;
+            }
+        }
+        then
     }
 
     /// Drop the hits in files found deleted, and take them off `total`.
@@ -2023,12 +2075,12 @@ impl OnDisk {
 }
 
 /// Which of `hits`, ranked, `--show` prints in full; none means it lists them.
-/// A match in an `unreadable` file isn't printed: the next takes its place
+/// A match in an `unprintable` file isn't printed: the next takes its place
 /// when the caller gave a number.
 fn pick_shown(
     args: &SearchArgs,
     hits: &[crate::search::Hit],
-    unreadable: &HashSet<(String, String)>,
+    unprintable: &HashMap<(String, String), &'static str>,
 ) -> Vec<usize> {
     let mut picks = Vec::new();
     let mut most = args.want;
@@ -2039,8 +2091,8 @@ fn pick_shown(
         picks = crate::search::to_show(hits, args.want);
         most = usize::MAX;
     }
-    if !unreadable.is_empty() {
-        picks.retain(|&i| OnDisk::key(&hits[i]).is_none_or(|key| !unreadable.contains(&key)));
+    if !unprintable.is_empty() {
+        picks.retain(|&i| OnDisk::key(&hits[i]).is_none_or(|key| !unprintable.contains_key(&key)));
     }
     picks.truncate(most);
     picks
@@ -2049,6 +2101,40 @@ fn pick_shown(
 #[cfg(test)]
 mod tests {
     use super::{BatchLine, batch_lines};
+
+    /// Another rq can take a file in between this one's search and its print,
+    /// after which nothing about the file says the rows in hand are old.
+    #[test]
+    fn a_row_prints_only_from_the_content_it_was_read_from() {
+        let old = "class Widget\n  def go\n    1\n  end\nend\n";
+        let (_, dir) = crate::tests::support::indexed("printed-content", "a.rb", old);
+        let db = dir.join("rq.db");
+        let mut ours = crate::store::Store::open(&db).unwrap();
+        crate::index::index_path(&mut ours, &dir).unwrap();
+        let search = |store: &crate::store::Store| {
+            let ctx = crate::search::Context::default();
+            let found = crate::search::search(store, "go", None, None, &ctx, 5);
+            found.unwrap().hits
+        };
+        let mut held = search(&ours);
+        std::fs::write(dir.join("a.rb"), format!("# a\n# b\n{old}")).unwrap();
+        let mut theirs = crate::store::Store::open(&db).unwrap();
+        crate::index::index_path(&mut theirs, &dir).unwrap();
+
+        // checked before the file moved on: reading it says to search again
+        let mut on_disk = super::OnDisk::default();
+        on_disk.checked.extend(super::OnDisk::key(&held[0]));
+        let read = on_disk.read_bodies(&mut held, &[0]);
+        assert!(matches!(read, super::Bodies::Outdated));
+        assert!(!on_disk.checked(&held[0]));
+        assert_eq!(
+            (held[0].line, &held[0].body, &held[0].signature),
+            (2, &None, &None)
+        );
+        let mut fresh = search(&ours);
+        super::read_definitions(&mut fresh, true);
+        assert_eq!(fresh[0].body.as_deref(), Some("  def go\n    1\n  end"));
+    }
 
     #[test]
     fn batch_lines_keep_going_past_a_line_that_is_not_utf8() {
@@ -2080,6 +2166,7 @@ mod tests {
             root: root.map(Into::into),
             line: 1,
             end_line: Some(1),
+            content: None,
             parent: None,
             visibility: None,
             singleton: false,

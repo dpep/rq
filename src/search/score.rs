@@ -1727,6 +1727,7 @@ mod tests {
             file: "f.rb".into(),
             line: 1,
             end_line: Some(1),
+            content: None,
             parent: None,
             repository_id: repo,
             repo_identity: "r".into(),

@@ -160,7 +160,7 @@ that doesn't apply is **omitted**, never `null`.
 | `signature` | when the line is non-empty | The definition's first source line, trimmed. |
 | `body` | `--show`, on each definition printed | The full `line..=end_line` source. |
 | `not_shown` | `--show`, when not zero | How many other exact matches were left out, for a clearly better one or past `--limit`. |
-| `declarations` | when more than one | How many places declare this name (a reopened module, `impl` blocks across files), folded into one result. |
+| `declarations` | when more than one | How many places declare this name (a reopened nested module, `impl` blocks across files), folded into one result. |
 | `also_in` | with `declarations` | `file:line` of the other declarations. |
 | `total` | search | Matches the window was drawn from, before `--limit`. |
 | `explain` | `--explain` | Feature name → score contribution, in whole points. |
@@ -278,12 +278,15 @@ exits `1`.
 however long and however close, and `-l 0` prints every one. Two methods named alike,
 or the runners-up to a clear winner, are one flag away.
 
-A definition declared in several places (a reopened class, a property's getter and
-setter, a type's `impl From` blocks) is one match: its best declaration prints, stderr
-counts the rest, and `also_in` in JSON says where they are.
+A definition declared in several places (a nested class like `Admin::Account` reopened
+in other files, a property's getter and setter, a type's `impl From` blocks) is one
+match: its best declaration prints, stderr counts the rest, and `also_in` in JSON says
+where they are. A top-level class reopened in several files is a match in each.
 
-A match in a file rq can't read isn't printed: stderr names the file, and with nothing
-else to print you get the list.
+What prints is always from the content rq ranked. A match in a file it can't read, or
+one that changed and that rq can't index again, isn't printed: stderr names the file and
+says why. JSON has no field for it: the match counts in `not_shown`, and with nothing
+else to print you get the list, without `body`.
 
 Other exact matches are counted on stderr, with why each was left out, and as
 `not_shown` in JSON. With `--json`, one match is an object and several are

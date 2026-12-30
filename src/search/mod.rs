@@ -411,6 +411,10 @@ pub(crate) struct Hit {
     /// span. Omitted in JSON when unknown (a row indexed before end-line tracking).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<i64>,
+    /// The file's content those lines count in; its text is printed only from
+    /// the same ([`crate::index::content_id`]).
+    #[serde(skip)]
+    pub content: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// Access level (`public`/`crate`/`private`/`protected`/`local`) when the language
@@ -1160,13 +1164,15 @@ pub(crate) fn live_search(
     let rows: Vec<SymbolRow> = files
         .into_iter()
         .flat_map(|fs| {
-            let generated = fs.generated;
+            let of_file = (fs.generated, crate::store::content_of(&fs.content_hash));
             fs.symbols
                 .unwrap_or_default()
                 .into_iter()
-                .map(move |s| (s, generated))
+                .map(move |s| (s, of_file))
         })
-        .map(|(s, generated)| SymbolRow::live(s, identity, &root_str, generated))
+        .map(|(s, (generated, content))| {
+            SymbolRow::live(s, identity, &root_str, generated, content)
+        })
         .collect();
     let reach = ctx.reach_splits(&rows);
     let rank = |q: &str| -> Vec<Hit> {
@@ -1402,6 +1408,7 @@ fn to_hit(c: SymbolRow, scored: score::Scored) -> Hit {
         root: Some(c.root),
         line: c.line,
         end_line: c.end_line,
+        content: c.content,
         parent: c.parent,
         visibility: c.visibility,
         singleton: c.singleton,
@@ -1439,6 +1446,7 @@ mod tests {
             root: None,
             line,
             end_line: None,
+            content: None,
             parent: None,
             visibility: None,
             singleton: false,
@@ -1721,6 +1729,7 @@ mod tests {
             root: Some("/r".into()),
             line: 1,
             end_line: Some(1),
+            content: None,
             parent: None,
             visibility: None,
             singleton: false,
@@ -1797,6 +1806,7 @@ mod tests {
             root: None,
             line: 1,
             end_line: Some(1),
+            content: None,
             parent: None,
             visibility: None,
             singleton: false,
@@ -1937,6 +1947,7 @@ mod tests {
             root: None,
             line: 1,
             end_line: Some(1),
+            content: None,
             parent: None,
             visibility: None,
             singleton: false,
@@ -2041,6 +2052,7 @@ mod tests {
             file: file.into(),
             line: span.0,
             end_line: Some(span.1),
+            content: None,
             parent: parent.map(str::to_string),
             repository_id: 1,
             repo_identity: "local:/tmp/x".into(),
