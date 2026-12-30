@@ -1059,4 +1059,24 @@ end
         .map(|(n, s, v)| (n.to_string(), s, v));
         assert_eq!(got, expect);
     }
+
+    #[test]
+    fn a_definition_spans_the_heredocs_it_opens() {
+        let source = include_str!("../../tests/fixtures/ruby/forms.rb");
+        let symbols = Ruby.extract("forms.rb", source);
+        let last_line = |name: &str| {
+            let s = symbols.iter().find(|s| s.name == name).unwrap();
+            source.lines().nth(s.end_line as usize - 1).unwrap().trim()
+        };
+        assert_eq!(last_line("TEMPLATE"), "TEXT");
+        assert_eq!(last_line("QUERY"), "SQL");
+        assert_eq!(last_line("PAIR"), "TWO", "the last of two on a line");
+        assert_eq!(last_line("endless_heredoc"), "TEXT");
+        assert_eq!(last_line("describe"), "end", "a body holds its own");
+        assert_eq!(last_line("SHIFTED"), "SHIFTED = 1 << 2");
+        // not in the fixture: the parity oracle loses the file after it
+        let nested = "A = <<~OUT\n  #{<<~IN}\n    1\n  IN\n  2\nOUT\nB = 1\n";
+        let ends: Vec<u32> = extract(nested).iter().map(|s| s.end_line).collect();
+        assert_eq!(ends, [6, 7], "past the one inside it");
+    }
 }

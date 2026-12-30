@@ -85,6 +85,9 @@ enum Intended {
     /// `def obj.x` defines `x` on that object: prism files it with no owner,
     /// where the oracle made it the enclosing class's singleton method.
     ForeignReceiver,
+    /// A definition that opens a heredoc (`QUERY = <<~SQL`) ends at its
+    /// terminator, where the oracle ended it at the opener.
+    HeredocEnd,
     /// `class A::\n  B` and `A:: B` name `B`: Ruby allows whitespace around
     /// `::`, which the oracle kept in the name or didn't read past.
     SpacedPath,
@@ -120,7 +123,7 @@ fn symbol_spelled(text: &str, name: &str) -> bool {
 }
 
 impl Intended {
-    const ALL: [Intended; 10] = [
+    const ALL: [Intended; 11] = [
         Intended::NonAsciiConstant,
         Intended::StringContent,
         Intended::InterpolatedName,
@@ -130,6 +133,7 @@ impl Intended {
         Intended::RuntimeScope,
         Intended::OperatorName,
         Intended::ForeignReceiver,
+        Intended::HeredocEnd,
         Intended::SpacedPath,
     ];
 
@@ -204,6 +208,16 @@ impl Intended {
             .then_some(Intended::RuntimeScope)
     }
 
+    /// Why prism ends the oracle's definition on a later line.
+    fn extended(oracle: &Row, ours: &Row, source: &str) -> Option<Intended> {
+        let line = |n: u32| source.lines().nth(n as usize - 1).unwrap_or_default();
+        let terminator = line(ours.end_line).trim();
+        (ours.end_line > oracle.end_line
+            && (oracle.line..=oracle.end_line).any(|n| line(n).contains("<<"))
+            && (oracle.line..=oracle.end_line).any(|n| line(n).contains(terminator)))
+        .then_some(Intended::HeredocEnd)
+    }
+
     /// Why prism gives the oracle's definition another visibility: an access
     /// call named it by a literal the oracle misread.
     fn revisited(ours: &Row, source: &str) -> Option<Intended> {
@@ -263,6 +277,10 @@ fn diff(file: &str, source: &str) -> Diff {
         parent: None,
         ..r.clone()
     };
+    let blank_end = |r: &Row| Row {
+        end_line: 0,
+        ..r.clone()
+    };
     for o in oracle.difference(&ours) {
         // the same definition on both sides, named or made visible otherwise
         // several definitions can share a place (`attr_reader :a, :b`): pair
@@ -279,10 +297,15 @@ fn diff(file: &str, source: &str) -> Diff {
         let reparented = ours_only
             .iter()
             .position(|p| blank_parent(p) == blank_parent(o));
-        let (why, pair) = match (renamed, revisited, reparented) {
+        let extended = ours_only.iter().position(|p| blank_end(p) == blank_end(o));
+        let (why, pair) = match (renamed, revisited, reparented.or(extended)) {
             (Some(i), _, _) => (Intended::renamed(o, &ours_only[i]), i),
             (None, Some(i), _) => (Intended::revisited(&ours_only[i], source), i),
-            (None, None, Some(i)) => (Intended::reparented(o, &ours_only[i], source), i),
+            (None, None, Some(i)) => {
+                let p = &ours_only[i];
+                let why = Intended::reparented(o, p, source);
+                (why.or_else(|| Intended::extended(o, p, source)), i)
+            }
             (None, None, None) => {
                 out.misparsed = reaches_error(o);
                 out.note(Intended::oracle_only(o), format!("tree-sitter {o}"));

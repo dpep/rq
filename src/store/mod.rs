@@ -2676,33 +2676,35 @@ mod tests {
     }
 
     #[test]
-    fn v30_queues_only_ruby() {
-        let (_dir, path) = legacy(
-            "migrate-v30",
-            22,
-            &two_repos(&[("a.rs", "rust"), ("f.rb", "ruby")]),
-        );
-        drop(open_at(&path, 29).unwrap());
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "UPDATE files SET content_hash = 'h'; UPDATE checkout_files SET mtime = 1; \
-                 UPDATE coverage SET status = 'complete';",
-            )
-            .unwrap();
-        let store = open_at(&path, 30).unwrap();
-        for p in ["f.rb", "z.rb"] {
-            assert_eq!(stat(&store, p), (None, "stale:h".to_string()), "{p}");
-        }
-        assert_eq!(stat(&store, "a.rs"), (Some(1), "h".to_string()));
-        for root in ["/mixed", "/ruby"] {
-            assert_eq!(
-                store.coverage_status(root).unwrap().unwrap(),
-                Coverage::Warming,
-                "{root}"
+    fn v30_and_v32_queue_only_ruby() {
+        for from in [29, 31] {
+            let (_dir, path) = legacy(
+                &format!("migrate-v{}", from + 1),
+                22,
+                &two_repos(&[("a.rs", "rust"), ("f.rb", "ruby")]),
             );
+            drop(open_at(&path, from).unwrap());
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "UPDATE files SET content_hash = 'h'; UPDATE checkout_files SET mtime = 1; \
+                 UPDATE coverage SET status = 'complete';",
+                )
+                .unwrap();
+            let store = open_at(&path, from + 1).unwrap();
+            for p in ["f.rb", "z.rb"] {
+                assert_eq!(stat(&store, p), (None, "stale:h".to_string()), "{p}");
+            }
+            assert_eq!(stat(&store, "a.rs"), (Some(1), "h".to_string()));
+            for root in ["/mixed", "/ruby"] {
+                assert_eq!(
+                    store.coverage_status(root).unwrap().unwrap(),
+                    Coverage::Warming,
+                    "{root}"
+                );
+            }
+            drop(store);
         }
-        drop(store);
     }
 
     #[test]

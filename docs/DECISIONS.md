@@ -5563,3 +5563,18 @@ back, and a dead pass's mark is seen as dead, so the next search carries on.
 
 *Reverses if:* rq holds something a kill would leave broken, such as a file it writes in
 place.
+
+## D83 — A Ruby definition that opens a heredoc ends at its terminator
+
+*The rule.* `end_line` is the last line of the definition's text, heredocs included:
+`QUERY = <<~SQL` spans to its `SQL`. The same holds for an endless def, a macro call
+(`scope :x, -> { find_by_sql(<<~SQL) }`), several heredocs on one line, and one nested in
+another. Schema v32 requeues Ruby files.
+
+*Why.* Prism ends a node at the opener, since the text sits after the statement's line. So
+`--show` printed the first line of the constant and none of the query, and `--anchor` from
+inside the text wasn't inside the constant. The other languages' multi-line strings are
+one token, and were whole already.
+
+*How.* A walk notes where each heredoc opens and closes, only in a file whose text could
+hold one, and a definition's end is the furthest of those opened within it.

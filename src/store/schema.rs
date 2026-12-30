@@ -6,7 +6,7 @@
 //! straight to [`crate::core::Symbol`].
 
 /// Current schema version. Bump when adding a migration step.
-pub(crate) const VERSION: i64 = 31;
+pub(crate) const VERSION: i64 = 32;
 
 /// Full schema for a fresh database (already at the current [`VERSION`]).
 pub(crate) const SCHEMA: &str = r#"
@@ -746,6 +746,10 @@ UPDATE files SET content_hash = 'stale:' || content_hash
     AND content_hash NOT LIKE 'stale:%';
 "#;
 
+/// Migration v31 -> v32: a Ruby definition that opens a heredoc ends at its
+/// terminator, not at the line that opens it (D83). Queued as v30 queued them.
+pub(crate) const MIGRATION_V32: &str = MIGRATION_V30;
+
 /// Indexes the schema gained without a version bump, which would set every
 /// older rq on a side store (D51) for an index: a fresh store has them, and
 /// the background cleanup adds them to one laid down before (D65).
@@ -788,7 +792,7 @@ pub(crate) const LADDER: Ladder = Ladder {
 
 /// The cumulative migration ladder for existing databases: apply every step
 /// whose version exceeds the database's `user_version`.
-pub(crate) const MIGRATIONS: [(i64, Step); 34] = [
+pub(crate) const MIGRATIONS: [(i64, Step); 35] = [
     (2, Step::Sql(MIGRATION_V2)),
     (3, Step::Sql(MIGRATION_V3)),
     (4, Step::Sql(MIGRATION_V4)),
@@ -823,4 +827,5 @@ pub(crate) const MIGRATIONS: [(i64, Step); 34] = [
     (29, Step::Sql(MIGRATION_V29)),
     (30, Step::Sql(MIGRATION_V30)),
     (31, Step::Sql(MIGRATION_V31)),
+    (32, Step::Sql(MIGRATION_V32)),
 ];

@@ -2821,6 +2821,16 @@ fn index_refuses_a_directory_it_cannot_read() {
 }
 
 #[test]
+fn show_prints_a_heredoc_to_its_terminator() {
+    let (dir, db) = scratch("show-heredoc");
+    let query = "QUERY = <<~SQL.squish.freeze\n  SELECT *\n  FROM widgets\nSQL\n";
+    fs::write(dir.join("a.rb"), format!("{query}\nOTHER = 1\n")).unwrap();
+    rq(&db, &dir, &["--index"]);
+    let (_, out, _) = rq_full(&db, &dir, &["QUERY", "--show", "--json"], &[], None);
+    assert_eq!(json(&out)["body"], query.trim_end(), "{out}");
+}
+
+#[test]
 fn open_launches_the_top_hit() {
     // `rq --open` picks the top hit and execs the launcher. RQ_OPEN drives a
     // harmless command here.

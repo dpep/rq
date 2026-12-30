@@ -27,6 +27,7 @@ pub(super) fn extract(file: &str, source: &str) -> Vec<Symbol> {
             frame: Frame::fresh(false),
             stack: Vec::new(),
             flip: None,
+            heredocs: heredocs(source, &result.node()),
             broken: result.errors().next().is_some() && unclosed(&result.node()),
         };
         walk.visit(&result.node());
@@ -54,6 +55,52 @@ thread_local! {
 /// Hand `f` prism's parse of `source`.
 fn parse<R>(source: &str, f: impl FnOnce(&ruby_prism::ParseResult) -> R) -> R {
     OPTIONS.with(|options| f(&ruby_prism::parse_with_options(source.as_bytes(), options)))
+}
+
+/// Where each heredoc opens, and where its terminator starts: a node ends at
+/// the opener (`<<~SQL`), before the text it holds. In order of opening.
+fn heredocs(source: &str, root: &Node) -> Vec<(u32, u32)> {
+    struct Heredocs(Vec<(u32, u32)>);
+    impl Heredocs {
+        fn note(&mut self, opening: Option<Location>, closing: Option<Location>) {
+            if let (Some(opening), Some(closing)) = (opening, closing)
+                && opening.as_slice().starts_with(b"<<")
+            {
+                self.0.push((opening.start(), closing.start()));
+            }
+        }
+    }
+    impl<'pr> Visit<'pr> for Heredocs {
+        fn visit_string_node(&mut self, node: &ruby_prism::StringNode<'pr>) {
+            self.note(node.opening_loc(), node.closing_loc());
+        }
+        fn visit_x_string_node(&mut self, node: &ruby_prism::XStringNode<'pr>) {
+            self.note(Some(node.opening_loc()), Some(node.closing_loc()));
+        }
+        fn visit_interpolated_string_node(
+            &mut self,
+            node: &ruby_prism::InterpolatedStringNode<'pr>,
+        ) {
+            self.note(node.opening_loc(), node.closing_loc());
+            ruby_prism::visit_interpolated_string_node(self, node);
+        }
+        fn visit_interpolated_x_string_node(
+            &mut self,
+            node: &ruby_prism::InterpolatedXStringNode<'pr>,
+        ) {
+            self.note(Some(node.opening_loc()), Some(node.closing_loc()));
+            ruby_prism::visit_interpolated_x_string_node(self, node);
+        }
+    }
+    // most files hold none, and a look at the text is cheaper than a walk
+    let opens = |after: &str| after.starts_with(|c: char| !c.is_whitespace());
+    if !source.split("<<").skip(1).any(opens) {
+        return Vec::new();
+    }
+    let mut found = Heredocs(Vec::new());
+    found.visit(root);
+    found.0.sort_unstable();
+    found.0
 }
 
 /// Whether recovery left a construct open: a body with no closing `end`,
@@ -174,6 +221,8 @@ struct Walk<'a> {
     file: &'a str,
     /// The byte offset each line starts at.
     lines: &'a [u32],
+    /// The file's [`heredocs`].
+    heredocs: Vec<(u32, u32)>,
     out: Vec<Symbol>,
     /// The block each of `out` was defined in ([`Frame::block`]).
     scopes: Vec<Option<u32>>,
@@ -190,6 +239,14 @@ impl Walk<'_> {
     /// The 1-based line holding byte `offset`.
     fn line(&self, offset: u32) -> u32 {
         self.lines.partition_point(|&start| start <= offset) as u32
+    }
+
+    /// The last line of what's at `at`, the heredocs it opens included.
+    fn end_line(&self, at: &Location) -> u32 {
+        let from = self.heredocs.partition_point(|h| h.0 < at.start());
+        (self.heredocs[from..].iter())
+            .take_while(|h| h.0 < at.end())
+            .fold(self.line(at.end()), |end, h| end.max(self.line(h.1)))
     }
 
     fn push(
@@ -210,7 +267,7 @@ impl Walk<'_> {
             language: LANGUAGE.to_string(),
             file: self.file.to_string(),
             line: self.line(at.start()),
-            end_line: self.line(at.end()),
+            end_line: self.end_line(at),
             parent,
             visibility: Some(visibility),
             stub: false,

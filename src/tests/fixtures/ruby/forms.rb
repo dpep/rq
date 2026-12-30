@@ -19,6 +19,18 @@ module Forms
     SELECT 1
   SQL
 
+  PAIR = [<<~ONE, <<~TWO].freeze
+    1
+  ONE
+    2
+  TWO
+
+  def endless_heredoc = <<~TEXT
+    3
+  TEXT
+
+  SHIFTED = 1 << 2
+
   class Vector
     attr_reader :x, :y
 

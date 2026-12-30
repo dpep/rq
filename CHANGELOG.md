@@ -23,6 +23,9 @@ and aren't listed; see `git log` for those.
   could wait 3 seconds more for the other's write.
 - **`$VISUAL` and `$EDITOR` can carry arguments**, as in `EDITOR='code --wait'`, which
   failed with "cannot run".
+- **`--show` prints the whole of a Ruby definition that uses a heredoc.** For
+  `QUERY = <<~SQL` it printed that line and none of the query. Ruby files are re-read
+  once after upgrading, on the next search in each repo; there's nothing to run.
 - **Ctrl-C always quits.** While a search at a terminal waited on an index being built,
   Ctrl-C could go unanswered until a long database query ended. rq now has half a second
   to print the matches so far, and quits then whatever it is doing; a second Ctrl-C quits
