@@ -5938,15 +5938,15 @@ fn a_structured_caller_gets_its_errors_as_json() {
 }
 
 #[test]
-fn the_readme_explain_example_is_what_rq_prints() {
-    // the README's --explain block, run against the files it names
-    let readme = include_str!("../README.md");
-    let block = readme
+fn the_documented_explain_example_is_what_rq_prints() {
+    // docs/USAGE.md's --explain block, run against the files it names
+    let usage = include_str!("../docs/USAGE.md");
+    let block = usage
         .split("```sh\n$ rq Widget --explain -l 2\n")
         .nth(1)
         .and_then(|rest| rest.split("```").next())
-        .expect("README has the --explain example");
-    let (dir, db) = scratch("readme-explain");
+        .expect("docs/USAGE.md has the --explain example");
+    let (dir, db) = scratch("documented-explain");
     fs::create_dir_all(dir.join("lib")).unwrap();
     fs::write(
         dir.join("lib/widget.rb"),
