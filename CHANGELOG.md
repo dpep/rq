@@ -17,6 +17,10 @@ and aren't listed; see `git log` for those.
 - **`--show --anchor` keeps its order after an edit.** From a directory rq scans live,
   an edited file in an indexed repo could drop below a match in a language the anchor
   can't refer to.
+- **The list and `--open` check what takes the place of a deleted or renamed match.**
+  Only the first `--limit` were checked against the disk, so the next ones could name a
+  deleted file or an old line. With all of those deleted, the next match is now found
+  instead of reporting none yet.
 
 ## 0.63.1 — 2026-12-29
 

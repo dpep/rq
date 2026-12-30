@@ -786,6 +786,95 @@ fn show_prints_no_definition_an_edit_moved_renamed_or_deleted() {
 }
 
 #[test]
+fn a_list_and_open_check_what_moves_up_too() {
+    let class = |n: usize| format!("class C{n:03}\n  def settle\n    1\n  end\nend\n");
+    let file = |n: usize| format!("c{n:03}.rb");
+    type Files = std::ops::Range<usize>;
+    const NONE: Files = 0..0;
+    // (limit, of 14, deleted, renamed away, moved down two lines, listed)
+    let cases: &[(&str, Files, Files, Files, Files)] = &[
+        ("1", 1..5, NONE, 5..6, 5..6),
+        ("1", NONE, 1..5, 5..6, 5..6),
+        ("2", 1..4, 4..8, 8..9, 8..10),
+        ("10", 1..13, NONE, NONE, 13..15),
+    ];
+    for (limit, deleted, renamed, moved, listed) in cases {
+        let (dir, db) = scratch("list-stale");
+        for n in 1..=14 {
+            fs::write(dir.join(file(n)), class(n)).unwrap();
+        }
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        for n in deleted.clone() {
+            fs::remove_file(dir.join(file(n))).unwrap();
+        }
+        for n in renamed.clone() {
+            fs::write(dir.join(file(n)), class(n).replace("settle", "other")).unwrap();
+        }
+        for n in moved.clone() {
+            fs::write(dir.join(file(n)), format!("# a\n# b\n{}", class(n))).unwrap();
+        }
+        let line = |n: usize| if moved.contains(&n) { 4 } else { 2 };
+
+        // --open first: it leaves the deleted ones in the index for the list
+        let run = rq_cmd(&db, &dir)
+            .args(["--open", "settle", "-l", limit])
+            .env("RQ_OPEN", "echo")
+            .output()
+            .unwrap();
+        let opened = String::from_utf8_lossy(&run.stdout).trim().to_string();
+        let top = format!("{}:{}", file(listed.start), line(listed.start));
+        assert!(opened.ends_with(&top), "{top}: {opened}");
+
+        let args = ["settle", "-J", "-l", limit];
+        let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        assert_eq!(code, 0, "{err}");
+        let rows: Vec<_> = (out.lines().map(json))
+            .map(|r| {
+                (
+                    r["file"].as_str().unwrap().into(),
+                    r["line"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        let want: Vec<_> = (listed.clone())
+            .map(|n| (file(n), line(n) as u64))
+            .collect();
+        assert_eq!(rows, want, "{out}");
+    }
+}
+
+#[test]
+fn a_list_after_many_changes_takes_a_few_searches() {
+    let src = |n: usize| format!("class C{n:03}\n  def settle; end\nend\n");
+    let gone = |path: &Path, _: String| fs::remove_file(path).unwrap();
+    let renamed = |path: &Path, src: String| fs::write(path, src.replace("settle", "x")).unwrap();
+    for change in [&gone as &dyn Fn(&Path, String), &renamed] {
+        let (dir, db) = scratch("list-many-changed");
+        let file = |n: usize| dir.join(format!("c{n:03}.rb"));
+        for n in 1..=200 {
+            fs::write(file(n), src(n)).unwrap();
+        }
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        let list = || {
+            let args = ["settle", "-l", "1", "-v"];
+            let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+            assert_eq!(code, 0, "{err}");
+            (out, err.matches("search \"settle\": recall").count())
+        };
+        let (_, searches) = list();
+        assert_eq!(searches, 1, "nothing changed");
+        for n in 1..200 {
+            change(&file(n), src(n));
+        }
+        let (out, searches) = list();
+        assert!(out.starts_with("c200.rb:2"), "{out}");
+        assert!(searches <= 5, "{searches}");
+    }
+}
+
+#[test]
 fn show_of_a_name_no_file_holds_any_more_is_no_match_yet() {
     let (dir, db) = scratch("show-all-gone");
     for n in 1..=3 {
@@ -1029,6 +1118,13 @@ fn a_locked_index_still_leaves_deleted_files_out() {
 
     let (_, out, _) = rq_full(&db, &dir, &["settle", "-J", "--no-wait"], &NO_CHILD, None);
     assert!(out.contains("c1.rb") && !out.contains("c2.rb"), "{out}");
+    // nor is what moves up in their place given if deleted
+    fs::rename(dir.join("c3.rb"), dir.join("c3")).unwrap();
+    let args = ["settle", "-J", "--no-wait", "-l", "2"];
+    let (_, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+    let files: Vec<_> = out.lines().map(top_file).collect();
+    assert_eq!(files, ["c1.rb", "c4.rb"], "{out}");
+    fs::rename(dir.join("c3"), dir.join("c3.rb")).unwrap();
     // what changed can't be read in, so it isn't printed by its old lines
     let args = ["--show", "settle", "--no-wait"];
     let (_, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);

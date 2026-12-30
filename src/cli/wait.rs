@@ -102,7 +102,7 @@ impl Wait {
     ) -> crate::store::Result<Matches> {
         let answered = match self.budget {
             Some(budget) => self.poll(store, asked, budget),
-            None => asked.search(store),
+            None => asked.search(store, asked.depth),
         };
         if answered.is_err()
             && let Some(warm) = self.warm.take()
@@ -162,8 +162,8 @@ impl Wait {
             self.name_read = name_read(&self.warm);
             let searched_at = Instant::now();
             let searched = match &self.warm {
-                Some(warm) => warm.watch(|| asked.search(store)),
-                None => asked.search(store),
+                Some(warm) => warm.watch(|| asked.search(store, asked.depth)),
+                None => asked.search(store, asked.depth),
             };
             let found = match searched {
                 Ok(found) => found,

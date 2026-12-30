@@ -2,7 +2,7 @@
 //! asked once the search has run:
 //!
 //! - *Of the files under the hits* ([`Fresh::check_top`],
-//!   [`Fresh::read_shown`]): a changed file is read in and the search runs
+//!   [`Fresh::check_shown`]): a changed file is read in and the search runs
 //!   again, a deleted one is no answer, and text is printed only from the
 //!   content its row was read from. `index::refresh_files` compares one file
 //!   with its rows.
@@ -34,26 +34,32 @@ impl<'a> Fresh<'a> {
         }
     }
 
-    /// Check the files behind the top hits, and search again if any changed.
+    /// Check the files behind the top hits, and search again if any changed or
+    /// went.
     pub(super) fn check_top(&mut self, store: &mut Store, asked: &Question, found: &mut Matches) {
         let top = found.hits.iter().take(asked.top);
         if self.on_disk.revalidate(store, top) {
-            self.search_again(store, asked, found);
+            // the index still ranks what is gone, which leaves a window short
+            let depth = if self.on_disk.gone.is_empty() {
+                asked.depth
+            } else {
+                usize::MAX
+            };
+            self.search_again(store, asked, depth, found);
         }
-        self.on_disk.drop_gone(found);
     }
 
-    /// Replace what the index gave `found` with what it holds now, less what is
-    /// known to be gone from the disk, and keeping what a live scan gave. A
-    /// search that fails leaves `found` be.
-    fn search_again(&self, store: &Store, asked: &Question, found: &mut Matches) {
-        if let Ok(again) = asked.search(store) {
+    /// Replace what the index gave `found` with what it holds now, ranked
+    /// `depth` deep, less what is known to be gone from the disk, and keeping
+    /// what a live scan gave. A search that fails leaves `found` be.
+    fn search_again(&self, store: &Store, asked: &Question, depth: usize, found: &mut Matches) {
+        if let Ok(again) = asked.search(store, depth) {
             let before = std::mem::replace(found, again);
             let scanned: Vec<_> = (before.hits.into_iter())
                 .filter(|h| h.source == crate::search::Source::Live)
                 .collect();
             if !scanned.is_empty() {
-                asked.blend(found, scanned, before.reach);
+                asked.blend(found, scanned, before.reach, depth);
             }
         }
         self.on_disk.drop_gone(found);
@@ -64,21 +70,27 @@ impl<'a> Fresh<'a> {
         pick_shown(args, hits, |h| self.on_disk.printable(h))
     }
 
-    /// Read the bodies of the [`Self::picks`]. What moved up in place of a hit
-    /// that went is checked in turn, and a body counts only when it's from the
-    /// content the ranking read, else the search runs again. Each round looks
-    /// further ahead than the last, so a branch switch under thousands of
-    /// matches takes a few searches, not one for each `--limit`.
-    pub(super) fn read_shown(&mut self, store: &mut Store, asked: &Question, found: &mut Matches) {
+    /// Check what the first look didn't reach: what moved up in place of a hit
+    /// that went is checked in turn, and `--show`'s [`Self::picks`] are read,
+    /// where a body counts only when it's from the content the ranking read.
+    /// Else the search runs again. Each round looks further ahead than the
+    /// last, so a branch switch under thousands of matches takes a few searches,
+    /// not one for each `--limit`.
+    pub(super) fn check_shown(&mut self, store: &mut Store, asked: &Question, found: &mut Matches) {
         let mut ahead = 0;
         loop {
-            attach_confidence(&mut found.hits);
-            let picks = self.picks(asked.args, &found.hits);
+            let mut picks = Vec::new();
+            if asked.args.show {
+                attach_confidence(&mut found.hits);
+                picks = self.picks(asked.args, &found.hits);
+            }
             // with none picked, the list prints
             let listed = if picks.is_empty() { asked.args.want } else { 0 };
             let next: Vec<_> = (picks.iter().map(|&i| &found.hits[i]))
                 .chain(found.hits.iter().take(listed.max(ahead)))
                 .filter(|h| !self.on_disk.checked(h))
+                // a list takes a live scan's rows as they were just read
+                .filter(|h| asked.args.show || h.source != crate::search::Source::Live)
                 .collect();
             let outdated = if next.is_empty() {
                 match self.on_disk.read_bodies(store, &mut found.hits, &picks) {
@@ -88,13 +100,11 @@ impl<'a> Fresh<'a> {
                 }
             } else {
                 ahead = ahead.saturating_mul(4).max(64);
-                let gone = self.on_disk.gone.len();
-                let changed = self.on_disk.revalidate(store, next);
-                // the gates dropped what a hit now gone outranked
-                changed || self.on_disk.gone.len() > gone
+                self.on_disk.revalidate(store, next)
             };
             if outdated {
-                self.search_again(store, asked, found);
+                // the whole ranking, for the next round to look ahead in
+                self.search_again(store, asked, usize::MAX, found);
                 asked.narrow(&mut found.hits);
             }
         }
@@ -129,12 +139,10 @@ impl<'a> Fresh<'a> {
         if moved {
             spawn_detached_warm(root);
         } else {
-            self.search_again(store, asked, found);
+            self.search_again(store, asked, asked.depth, found);
             asked.narrow(&mut found.hits);
             // what this found is as unchecked as what the first search did
-            if asked.args.show {
-                self.read_shown(store, asked, found);
-            }
+            self.check_shown(store, asked, found);
         }
         moved
     }
@@ -193,6 +201,12 @@ struct OnDisk {
     blocked: bool,
 }
 
+/// Whether `file` is gone from a checkout that's there.
+fn deleted(root: &str, file: &str) -> bool {
+    let root = std::path::Path::new(root);
+    matches!(root.join(file).try_exists(), Ok(false)) && root.is_dir()
+}
+
 /// What reading the bodies of the matches picked came to.
 enum Bodies {
     Read,
@@ -223,20 +237,26 @@ impl OnDisk {
 
     /// Revalidate the files behind `hits` against disk — each in the checkout
     /// it was read from, and once — refreshing any that changed, and noting
-    /// any deleted since. Returns true if anything changed (so the caller
-    /// re-runs the search).
+    /// any deleted since. Returns true if any changed or went, so the caller
+    /// searches again: the gates may have dropped what a hit now gone outranked.
     fn revalidate<'a>(
         &mut self,
         store: &mut Store,
         hits: impl IntoIterator<Item = &'a crate::search::Hit>,
     ) -> bool {
+        let mut changed = false;
         let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
         for (root, file) in hits.into_iter().filter_map(Self::key) {
-            if self.checked.insert((root.clone(), file.clone())) && !self.blocked {
+            if !self.checked.insert((root.clone(), file.clone())) {
+                continue;
+            }
+            if !self.blocked {
                 by_root.entry(root).or_default().push(file);
+            } else if deleted(&root, &file) {
+                self.gone.insert((root, file));
+                changed = true;
             }
         }
-        let mut changed = false;
         for (root, files) in by_root {
             let Some(checkout) = store.checkout(&root).ok().flatten() else {
                 continue; // live rows: nothing stored to refresh
@@ -255,6 +275,7 @@ impl OnDisk {
                         changed = true;
                     }
                     crate::index::Refresh::Missing => {
+                        changed = true;
                         self.gone.insert((root.clone(), file));
                     }
                     crate::index::Refresh::Unfollowed => {

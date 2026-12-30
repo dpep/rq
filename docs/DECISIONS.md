@@ -5434,6 +5434,13 @@ from a checked file. After the first round each looks further down the ranking (
 …), and a round's files are refreshed with one walk and one write. With 3,000 of 4,000
 matches renamed, `-l 1` takes about a second; one file at a time took 29.
 
+*The list, `--open` and `--web`* go by the same rounds, with the first `--limit` rows
+where `--show` has its picks. Those searches rank everything, not the window: a round can
+only look ahead in what was ranked, and the index still ranks what a deleted file held, so
+`-l 1` with its top two deleted found nothing. When another writer holds the index, a row
+that moves up is only looked for on disk. On an unchanged tree there is one search and no
+further `stat`: every row in the window was checked by the first look.
+
 *What may print.* A row carries the hash of the content its lines count in, from the
 `files` row the search joins anyway, and its signature and body are filled only from bytes
 with that hash. "Checked" isn't enough: another rq, or the warm child, can index a new
@@ -5460,9 +5467,9 @@ printed is counted as the index has it: reading every one would make `-l 1` cost
 `-l 0` does. The next search is right, since `--show` now hands a moved worktree to the
 warm child as the list does.
 
-*Not covered:* the plain list, `--open` and `--web` still check only the first `--limit`
-(at least 2) and don't check what moves up; the list omits `signature` for a row whose
-file no longer matches, and the next one has it, since the mtime is forgotten there too. And a deleted file drops the whole match when
+*Not covered:* a list, `--open` or `--web` gives the old line for an edit that kept the
+file's mtime, since only reading the file tells: the list omits `signature` for that row,
+and the next one has it, since the mtime is forgotten there too. And a deleted file drops the whole match when
 it held the best of several folded declarations, until the index catches up.
 
 *Reverses if:* the rounds show up in `--profile` on an unchanged tree, where there should

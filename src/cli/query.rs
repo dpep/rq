@@ -259,7 +259,7 @@ impl<'a> Question<'a> {
         (self.here.as_deref()).is_some_and(|key| is_complete_key(store, key))
     }
 
-    pub(super) fn search(&self, store: &Store) -> crate::store::Result<Matches> {
+    pub(super) fn search(&self, store: &Store, depth: usize) -> crate::store::Result<Matches> {
         let only = match self.scope() {
             Scope::All => None,
             Scope::Checkout(c) => Some(c),
@@ -272,17 +272,16 @@ impl<'a> Question<'a> {
             }
         };
         let current = self.checkout.map(|c| c.id);
-        crate::search::search(store, self.args.query, current, only, &self.ctx, self.depth)
+        crate::search::search(store, self.args.query, current, only, &self.ctx, depth)
     }
 
     /// Rank what a live scan found among what the index gave. `reach`: whether
     /// the anchor's reach split the matches `scanned` is from.
-    pub(super) fn blend(&self, found: &mut Matches, scanned: Vec<Hit>, reach: bool) {
+    pub(super) fn blend(&self, found: &mut Matches, scanned: Vec<Hit>, reach: bool, depth: usize) {
         let indexed = std::mem::take(&mut found.hits);
         found.reach |= reach;
         let query = self.args.query;
-        found.hits =
-            crate::search::merge(query, indexed, scanned, found.reach, self.depth, &self.ctx);
+        found.hits = crate::search::merge(query, indexed, scanned, found.reach, depth, &self.ctx);
         found.total = found.total.max(found.hits.len());
     }
 
@@ -574,9 +573,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         scan_live(&asked, identity.as_deref(), &mut found)
     };
     asked.narrow(&mut found.hits);
-    if args.show {
-        fresh.read_shown(store, &asked, &mut found);
-    }
+    fresh.check_shown(store, &asked, &mut found);
     let edited = found.hits.is_empty() && fresh.settle_miss(store, &asked, &mut found);
 
     if found.hits.is_empty() {
@@ -1028,7 +1025,7 @@ fn scan_live(asked: &Question, identity: Option<&str>, found: &mut Matches) -> O
     }
     let tree = crate::index::LiveTree::new(asked.root.as_deref()?, identity?.to_string());
     let (tail, cost) = live_fallback(&tree, asked.args.query, asked.depth, &asked.ctx);
-    asked.blend(found, tail.hits, tail.reach);
+    asked.blend(found, tail.hits, tail.reach, asked.depth);
     Some(cost)
 }
 
