@@ -5535,8 +5535,8 @@ taken from real repos, which is the best they do.
 - **An authorizer that hides `sqlite_stat1` from the planner**, which would need no
   write. SQLite loads the statistics with the authorizer off.
 
-*Left open.* Dropping the tables is a write. Behind a writer that holds the lock for more
-than 3 s, that one process still plans with them. An older rq sharing the database writes
+*Left open.* Dropping the tables is a write, and an open doesn't wait to make it. While
+another process holds the lock, each one that opens the database still plans with them. An older rq sharing the database writes
 them again, and the next open drops them.
 
 *Reverses if:* a query needs a plan that depends on the data, where no single order is

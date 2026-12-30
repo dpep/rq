@@ -607,9 +607,11 @@ impl Store {
         };
         let mut version = user_version(&conn)?;
         // Before an upgrade, whose steps join too. A newer rq's database is
-        // left as it is, and behind a long writer the next open drops them.
+        // left as it is, and behind another writer a later open drops them.
         if version <= ladder.version {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
             let _ = drop_stats(&conn);
+            conn.busy_timeout(BUSY_WAIT)?;
         }
         // Schema work runs under the write lock, re-reading the version once it
         // holds it: another opener may have laid the schema down meanwhile.
@@ -2097,6 +2099,27 @@ mod tests {
     /// 0.63.1 analyzed the index as it closed. Counted over one small file, its
     /// statistics made the first search of a big repo scan every symbol for
     /// each of its files, for minutes.
+    #[test]
+    fn an_open_does_not_wait_to_drop_statistics() {
+        let dir = Scratch::new("stats-locked");
+        let path = dir.join("db");
+        let store = Store::open(&path).unwrap();
+        store.conn.execute_batch("ANALYZE").unwrap();
+        drop(store);
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let started = std::time::Instant::now();
+        let store = Store::open(&path).unwrap();
+        let waited = started.elapsed();
+        assert!(waited < BUSY_WAIT, "{waited:?}");
+        // what it does next waits as ever
+        let wait: i64 = (store.conn)
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wait as u128, BUSY_WAIT.as_millis());
+    }
+
     #[test]
     fn no_statistics_reach_the_planner() {
         let dir = Scratch::new("stats");
