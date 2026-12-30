@@ -1081,7 +1081,7 @@ fn search_query(
     let t = std::time::Instant::now();
     // Counted after folding repeat declarations but before truncation: a caller
     // shown ten of a thousand matches can't tell from the window alone.
-    let total = sort_and_truncate(&mut hits, limit);
+    let total = sort_and_truncate(&mut hits, limit, &ctx.filter);
     // The search path already measures these for its trace line; profiling
     // records the same numbers rather than timing the work twice.
     crate::profile::record("recall", t_recall, || format!("{n_candidates} candidates"));
@@ -1215,7 +1215,7 @@ pub(crate) fn live_search(
     {
         hits = class;
     }
-    sort_and_truncate(&mut hits, limit);
+    sort_and_truncate(&mut hits, limit, &ctx.filter);
     LiveScan {
         hits,
         files: scanned,
@@ -1267,7 +1267,7 @@ pub(crate) fn merge(
         anchor.reach_over(&mut hits);
     }
     relate(query, &mut hits, ctx.anchor.as_ref());
-    sort_and_truncate(&mut hits, limit);
+    sort_and_truncate(&mut hits, limit, &ctx.filter);
     hits
 }
 
@@ -1304,7 +1304,7 @@ pub(crate) fn apply_scope_gate(query: &str, hits: &mut Vec<Hit>) {
 /// database's business and not stable between runs. The same query would
 /// answer differently each time, which is baffling from a terminal and worse
 /// from an agent, and it means output can't be diffed to check a refactor.
-fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize) -> usize {
+fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize, filter: &Filter) -> usize {
     // Sorted by index, then moved once: a `Hit` is large, and sorting the
     // thousands of a short fuzzy query in place spent its time in memmove.
     let mut order: Vec<usize> = (0..hits.len()).collect();
@@ -1319,7 +1319,7 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize) -> usize {
     });
     let mut slots: Vec<Option<Hit>> = hits.drain(..).map(Some).collect();
     hits.extend(order.into_iter().filter_map(|i| slots[i].take()));
-    collapse_declarations(hits);
+    collapse_declarations(hits, filter);
     let total = hits.len();
     hits.truncate(limit);
     total
@@ -1343,7 +1343,10 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize) -> usize {
 ///
 /// A migration's or benchmark's stand-in for a product class isn't a reopening
 /// of it: folded, a PATH naming the migration would find nothing.
-fn collapse_declarations(hits: &mut Vec<Hit>) {
+///
+/// One the `filter` keeps never folds into one it drops, which would take the
+/// match with it.
+fn collapse_declarations(hits: &mut Vec<Hit>, filter: &Filter) {
     // a class method and an instance method of one name are two definitions
     type Key<'a> = (
         &'a str,
@@ -1351,6 +1354,7 @@ fn collapse_declarations(hits: &mut Vec<Hit>) {
         Option<&'a str>,
         &'a str,
         &'a str,
+        bool,
         bool,
         bool,
     );
@@ -1366,6 +1370,7 @@ fn collapse_declarations(hits: &mut Vec<Hit>) {
             hit.kind.as_str(),
             hit.singleton,
             supports(hit),
+            filter.keeps(hit),
         );
         match first.get(&key) {
             Some(&at) => {
@@ -1476,7 +1481,7 @@ mod tests {
             warming: None,
         };
         let ordered = |mut hits: Vec<Hit>| {
-            sort_and_truncate(&mut hits, 10);
+            sort_and_truncate(&mut hits, 10, &Filter::default());
             hits.into_iter()
                 .map(|h| (h.file, h.line))
                 .collect::<Vec<_>>()
@@ -1995,13 +2000,13 @@ mod tests {
         };
         // overload signatures and their implementation, in one file
         let mut hits = vec![at("a.ts", 9, 3.0), at("a.ts", 2, 2.0), at("a.ts", 5, 1.0)];
-        collapse_declarations(&mut hits);
+        collapse_declarations(&mut hits, &Filter::default());
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].line, hits[0].declarations), (9, 3));
         assert_eq!(hits[0].also_in, ["a.ts:2", "a.ts:5"]);
         // the same top-level name in two files is two definitions
         let mut hits = vec![at("a.ts", 9, 2.0), at("b.ts", 9, 1.0)];
-        collapse_declarations(&mut hits);
+        collapse_declarations(&mut hits, &Filter::default());
         assert_eq!(hits.len(), 2);
     }
 

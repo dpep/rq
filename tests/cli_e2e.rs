@@ -3223,6 +3223,31 @@ fn a_filter_finds_its_match_among_thousands_of_one_name() {
     }
 }
 
+/// Two declarations of one class are one match, but a filter that keeps only
+/// the lesser one still answers with it.
+#[test]
+fn a_filter_keeps_a_match_by_whichever_declaration_it_holds() {
+    let (dir, db) = scratch("filter-folded");
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::create_dir(dir.join("lib")).unwrap();
+    let class = |body: &str| format!("module Shop\n  class Cart\n{body}  end\nend\n");
+    fs::write(
+        dir.join("lib/cart.rb"),
+        class("    def a; end\n".repeat(9).as_str()),
+    )
+    .unwrap();
+    fs::write(dir.join("app/patch.rb"), class("")).unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    let row = |args: &[&str]| {
+        let (_, out) = rq(&db, &dir, &[&["Cart", "-J"], args].concat());
+        (top_file(&out), json(first_line(&out))["total"].clone())
+    };
+    assert_eq!(row(&[]), ("lib/cart.rb".into(), 1.into()));
+    assert_eq!(row(&["app"]), ("app/patch.rb".into(), 1.into()));
+    assert_eq!(row(&["lib"]), ("lib/cart.rb".into(), 1.into()));
+}
+
 /// 299 better-ranked matches elsewhere don't hide the one the filter keeps,
 /// and finding it takes a look at no more files than any other search.
 #[test]
