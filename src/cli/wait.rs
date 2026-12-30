@@ -54,8 +54,8 @@ pub(super) struct Wait {
     progress: bool,
     /// This search's own warm, when the checkout isn't complete.
     warm: Option<Warm>,
-    /// Whether the warm had read every file holding the name when the search
-    /// that answered began.
+    /// Whether the warm had read every file holding the name when the last
+    /// search to finish began.
     name_read: bool,
 }
 
@@ -101,7 +101,7 @@ impl Wait {
         asked: &mut Question,
     ) -> crate::store::Result<Matches> {
         let answered = match self.budget {
-            Some(budget) => self.poll(store, asked, budget),
+            Some(budget) => self.poll(store, asked, budget, |a| a.search(store, a.depth)),
             None => asked.search(store, asked.depth),
         };
         if answered.is_err()
@@ -117,6 +117,7 @@ impl Wait {
         store: &Store,
         asked: &mut Question,
         budget: Duration,
+        mut search: impl FnMut(&Question) -> crate::store::Result<Matches>,
     ) -> crate::store::Result<Matches> {
         let running = |warm: &Option<Warm>| warm.as_ref().is_some_and(Warm::running);
         let name_read = |warm: &Option<Warm>| warm.as_ref().is_some_and(Warm::name_read);
@@ -159,11 +160,11 @@ impl Wait {
             // again under a new id when a `--drop` raced it
             asked.checkout = (asked.root.as_deref()).and_then(|r| checkout_at(store, r));
             // before the search, so every file holding the name is in what it read
-            self.name_read = name_read(&self.warm);
+            let read = name_read(&self.warm);
             let searched_at = Instant::now();
             let searched = match &self.warm {
-                Some(warm) => warm.watch(|| asked.search(store, asked.depth)),
-                None => asked.search(store, asked.depth),
+                Some(warm) => warm.watch(|| search(asked)),
+                None => search(asked),
             };
             let found = match searched {
                 Ok(found) => found,
@@ -171,6 +172,8 @@ impl Wait {
                 Err(e) => return Err(e),
             };
             let cost = searched_at.elapsed();
+            // only now: a search that was stopped read nothing
+            self.name_read = read;
             // as of the search's start: a demand walk finishing during it
             // committed files the search may not have read
             let unread = Unread::of(store, asked, self.name_read);
@@ -613,6 +616,92 @@ mod tests {
         assert_eq!(one, 1);
         let other = conn.execute("SELECT * FROM missing", []).unwrap_err();
         assert!(!interrupted(&other), "{other}");
+    }
+
+    /// The poll that finds the name's files read is the one the watch stops, for
+    /// having begun beside the end of that read: the next answers, with no wait
+    /// for the warm to end.
+    #[test]
+    fn a_poll_stopped_as_the_name_is_read_searches_again_at_once() {
+        let args = SearchArgs {
+            query: "gadget",
+            echo: "gadget",
+            explain: false,
+            out: Output::Json,
+            paths: &[],
+            kinds: &[],
+            langs: &[],
+            want: 1,
+            limited: true,
+            no_wait: false,
+            wait: None,
+            open: false,
+            web: false,
+            all_repos: false,
+            batch: false,
+            show: false,
+            anchored: false,
+            kind_keyword: false,
+        };
+        let mut asked = Question {
+            args: &args,
+            root: Some("/here".into()),
+            here: Some("/here".into()),
+            coverage: None,
+            warms: true,
+            checkout: None,
+            wait: None,
+            ctx: Default::default(),
+            top: 2,
+            depth: 2,
+        };
+        let (done, name_read) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let (answers, answered) = std::sync::mpsc::channel();
+        let ending = Arc::clone(&done);
+        let mut wait = Wait {
+            budget: None,
+            progress: false,
+            name_read: false,
+            warm: Some(Warm {
+                // a warm that outlasts the answer, given up on if none comes
+                indexer: std::thread::spawn(move || {
+                    let _ = answered.recv_timeout(Duration::from_secs(20));
+                    ending.store(true, Ordering::Relaxed);
+                }),
+                done: Arc::clone(&done),
+                name_read: Arc::clone(&name_read),
+                searching: Default::default(),
+            }),
+        };
+        let mut searches = 0;
+        let mut warm_ended = false;
+        let store = Store::open_in_memory().unwrap();
+        let found = wait.poll(&store, &mut asked, Duration::from_secs(3600), |_| {
+            searches += 1;
+            let hits = match searches {
+                1 => {
+                    name_read.store(true, Ordering::Release);
+                    Vec::new()
+                }
+                2 => {
+                    let stop = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT);
+                    return Err(rusqlite::Error::SqliteFailure(stop, None));
+                }
+                _ => {
+                    warm_ended = done.load(Ordering::Relaxed);
+                    let _ = answers.send(());
+                    vec![hit("exact", Some("/here"))]
+                }
+            };
+            Ok(Matches {
+                total: hits.len(),
+                hits,
+                reach: false,
+            })
+        });
+        assert_eq!(found.unwrap().hits.len(), 1);
+        assert!(!warm_ended, "sat until the warm ended");
+        assert!(wait.name_read, "the answer's search began after the read");
     }
 
     #[test]
