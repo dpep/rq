@@ -1,6 +1,7 @@
 //! `rq <query>` and batch mode: warm, poll, rank, and settle on an answer.
 
 use super::*;
+use crate::search::Matches;
 
 /// Count one run of `rq --{mode}` for `--usage`: a row whose flags lead with
 /// the command's name, then its output format and `extra` knobs.
@@ -156,6 +157,167 @@ pub(super) struct SearchArgs<'a> {
     pub(super) anchored: bool,
     /// The query began with a kind keyword (`rq class Foo`), now in `kinds`.
     pub(super) kind_keyword: bool,
+}
+
+impl SearchArgs<'_> {
+    /// Whether results are filtered after ranking (`--path`, `--kind`, `--lang`).
+    fn filters(&self) -> bool {
+        !(self.paths.is_empty() && self.kinds.is_empty() && self.langs.is_empty())
+    }
+}
+
+/// What a search asks, where from, and of which checkouts: all it takes to
+/// search again, and get an answer to the same question.
+struct Question<'a> {
+    args: &'a SearchArgs<'a>,
+    /// The checkout asked from, or the directory when it's none.
+    root: Option<PathBuf>,
+    /// The key the index has `root` under.
+    here: Option<String>,
+    /// How much of `root` was indexed when asked.
+    coverage: Option<Coverage>,
+    /// Whether rq may index `root` (`Here::warms`).
+    warms: bool,
+    /// `root` as the index has it, once a pass has registered it.
+    checkout: Option<Checkout>,
+    ctx: crate::search::Context,
+    /// How many of the top hits are checked against the disk before they print.
+    top: usize,
+    /// How many hits are ranked.
+    depth: usize,
+}
+
+impl<'a> Question<'a> {
+    fn new(session: &Session, args: &'a SearchArgs<'a>) -> Question<'a> {
+        let place = session.here.as_ref();
+        let root = place.map(|h| h.root.as_path());
+        let coverage = place.and_then(|h| h.coverage);
+        // Opportunistic indexing (Layer 5), time-bounded so the first query in a
+        // large repo never blocks on a full walk. A subtree index (`--index
+        // --path …`) is a seed, not a fence: coverage stays `warming`, so
+        // warming continues over the rest of the repo from here.
+        let warms = place.is_some_and(Here::warms);
+        if crate::trace::enabled() {
+            crate::trace!(
+                "query {:?}: root={} identity={} coverage={} warming_ok={warms} active={}",
+                args.query,
+                root.map_or("?".into(), crate::trace::abbrev),
+                session.identity.as_deref().unwrap_or("none"),
+                coverage.map_or("none", Coverage::as_str),
+                session.active_paths.len(),
+            );
+        }
+        let _span = crate::profile::span("setup: repo state");
+        let here = root.map(root_key);
+        let checkout = (here.as_deref()).and_then(|key| session.store.checkout(key).ok().flatten());
+        // post-filters (--path, --kind, --lang) need headroom before the cutoff
+        // so a filtered-in result isn't lost to the top-N truncation
+        let limit = if args.filters() {
+            args.want.saturating_mul(20).max(PATH_HEADROOM)
+        } else {
+            args.want
+        };
+        // One deeper than asked: confidence is a comparison against the
+        // runner-up, so normalizing over the returned window made `-l 1` read
+        // 1.0 every time — and that reading is what gates `--show`.
+        let top = limit.max(2);
+        Question {
+            args,
+            root: root.map(PathBuf::from),
+            here,
+            coverage,
+            warms,
+            checkout,
+            ctx: crate::search::Context {
+                active: crate::search::ActiveFiles::new(session.active_paths.clone()),
+                anchor: session.anchor.as_ref().map(|a| a.for_query(args.query)),
+                filter: post_filter(args, session.cwd.as_deref(), root),
+            },
+            top,
+            // `--show` also asks which others are as good, and says how many
+            // it left out
+            depth: if args.show { usize::MAX } else { top },
+        }
+    }
+
+    /// Default: scope results to the current checkout so a search never leaks
+    /// another tree's definitions. `--all-repos` searches everything, as does
+    /// a dir rq doesn't track — unless a PATH named it, making it the search.
+    fn scope(&self) -> Scope {
+        match self.checkout {
+            _ if self.args.all_repos => Scope::All,
+            Some(c) => Scope::Checkout(c),
+            None if self.warms || !self.args.paths.is_empty() => Scope::Nothing,
+            None => Scope::All,
+        }
+    }
+
+    fn search(&self, store: &Store) -> crate::store::Result<Matches> {
+        let only = match self.scope() {
+            Scope::All => None,
+            Scope::Checkout(c) => Some(c),
+            Scope::Nothing => {
+                return Ok(Matches {
+                    hits: Vec::new(),
+                    total: 0,
+                    reach: false,
+                });
+            }
+        };
+        let current = self.checkout.map(|c| c.id);
+        crate::search::search(store, self.args.query, current, only, &self.ctx, self.depth)
+    }
+
+    /// Replace what the index gave `found` with what it holds now, keeping
+    /// what a live scan did. A search that fails leaves `found` be.
+    fn search_again(&self, store: &Store, found: &mut Matches) {
+        let Ok(again) = self.search(store) else {
+            return;
+        };
+        let before = std::mem::replace(found, again);
+        let scanned: Vec<_> = (before.hits.into_iter())
+            .filter(|h| h.source == crate::search::Source::Live)
+            .collect();
+        if !scanned.is_empty() {
+            let reach = found.reach;
+            self.blend(found, scanned, reach);
+        }
+    }
+
+    /// Rank what a live scan found among what the index gave.
+    fn blend(&self, found: &mut Matches, scanned: Vec<crate::search::Hit>, reach: bool) {
+        let indexed = std::mem::take(&mut found.hits);
+        let query = self.args.query;
+        found.hits = crate::search::merge(query, indexed, scanned, reach, self.depth, &self.ctx);
+        found.total = found.total.max(found.hits.len());
+    }
+
+    /// Keep the hits the caller would see: past the gates, and by `--path`,
+    /// `--kind` and `--lang`.
+    fn narrow(&self, hits: &mut Vec<crate::search::Hit>) {
+        apply_gates(self.args.query, hits);
+        hits.retain(|h| self.ctx.filter.keeps(h));
+    }
+
+    /// [`Self::narrow`] of a copy: what the poll judges a warming answer by,
+    /// since a filter can drop the top match.
+    fn shown(&self, hits: &[crate::search::Hit]) -> Vec<crate::search::Hit> {
+        let mut hits = hits.to_vec();
+        self.narrow(&mut hits);
+        hits
+    }
+}
+
+/// The checkouts a search may answer from.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// `--all-repos`, or a directory that isn't a repo rq tracks, asked from.
+    All,
+    Checkout(Checkout),
+    /// A checkout the index hasn't registered yet — its first query, before
+    /// the warm has written anything — or an untracked dir a PATH named.
+    /// Nothing is in scope, not every repo.
+    Nothing,
 }
 
 /// One non-blank line of a batch's stdin.
@@ -407,7 +569,6 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         wait,
         open,
         web,
-        all_repos,
         show,
         ..
     } = args;
@@ -417,65 +578,29 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // A batch's `freshen` warms, between lines; per-query warming would undo
     // the point of batching.
     let no_wait = no_wait || args.batch || wait_budget.is_zero();
-    // post-filters (--path, --kind, --lang) need headroom before the cutoff so a
-    // filtered-in result isn't lost to the top-N truncation
-    let limit = if args.paths.is_empty() && args.kinds.is_empty() && args.langs.is_empty() {
-        want
-    } else {
-        want.saturating_mul(20).max(PATH_HEADROOM)
-    };
     let _timer = crate::trace::Timer::start("search done");
     let t_setup = std::time::Instant::now();
     // Brackets the warm decision as well as the session, so it outlives both.
     let setup_span = crate::profile::span("setup");
-    // Borrowed field-by-field so the body reads the same as when it owned them,
-    // while the session itself outlives this call and can answer again.
+    // `-a` reads every checkout, so none may be one deleted from disk
+    if args.all_repos {
+        crate::index::prune_missing_checkouts(&session.store);
+    }
+    let mut asked = Question::new(session, args);
     let Session {
         store,
-        cwd,
-        here: place,
         active_paths,
         branch_refresh,
         identity,
-        anchor,
         moved,
+        ..
     } = session;
-    let root = place.as_ref().map(|h| h.root.as_path());
-    let coverage = place.as_ref().and_then(|h| h.coverage);
-    // `-a` reads every checkout, so none may be one deleted from disk
-    if all_repos {
-        crate::index::prune_missing_checkouts(store);
-    }
+    let root = asked.root.clone();
+    let root = root.as_deref();
+    let coverage = asked.coverage;
+    let here = asked.here.clone();
 
-    // Opportunistic indexing (Layer 5), time-bounded so the first query in a
-    // large repo never blocks on a full walk, wherever `Here::warms`. A subtree
-    // index (`--index --path …`) is a seed, not a fence: coverage stays
-    // `warming`, so warming continues over the rest of the repo from here.
-    let warming_ok = place.as_ref().is_some_and(Here::warms);
-    if crate::trace::enabled() {
-        crate::trace!(
-            "query {query:?}: root={} identity={} coverage={} warming_ok={warming_ok} active={}",
-            root.map_or("?".into(), crate::trace::abbrev),
-            identity.as_deref().unwrap_or("none"),
-            coverage.map_or("none", Coverage::as_str),
-            active_paths.len(),
-        );
-    }
-    let repo_span = crate::profile::span("setup: repo state");
-    let checkout_here = |store: &Store| root.and_then(|r| checkout_at(store, r));
-    let mut current = checkout_here(store);
-    // Default: scope results to the current checkout so a search never leaks
-    // another tree's definitions. `--all-repos` searches everything, as does
-    // a dir rq doesn't track — unless a PATH named it, making it the search.
-    let one_tree = warming_ok || !args.paths.is_empty();
-    let scope = |current| Scope::new(all_repos, one_tree, current);
-    let ctx = crate::search::Context {
-        active: crate::search::ActiveFiles::new(active_paths.clone()),
-        anchor: anchor.as_ref().map(|a| a.for_query(query)),
-        filter: post_filter(args, cwd.as_deref(), root),
-    };
-
-    drop(repo_span);
+    let warming_ok = asked.warms;
     let warm_span = crate::profile::span("setup: warm decision");
 
     // Warm the index on a background thread (its own connection — WAL lets it
@@ -497,7 +622,11 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // A still-warming repo never ran this check at all — the `||` short-circuit
     // saw to that — so its path here is unchanged.
     let indexed_head = (!was_warming)
-        .then(|| current.and_then(|c| store.indexed_head(c.id).ok().flatten()))
+        .then(|| {
+            asked
+                .checkout
+                .and_then(|c| store.indexed_head(c.id).ok().flatten())
+        })
         .flatten();
     let staleness = (!was_warming && warming_ok)
         .then_some(root)
@@ -521,11 +650,10 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // escalation *and* the in-process warm (no lock contention, no join) — leftover
     // warming still detaches below, so the index keeps improving for next time.
     let block = want_warm && !no_wait;
-    let here = root.map(root_key);
     // `-a` reads other checkouts too: one another process is still filling
     // can hold a better match, so the search waits on it as on its own warm
     let follow_others =
-        all_repos && warming_ok && !no_wait && others_open(store, here.as_deref()).is_some();
+        args.all_repos && warming_ok && !no_wait && others_open(store, here.as_deref()).is_some();
     // A human at a plain-text terminal also gets a live progress heads-up and a
     // graceful Ctrl-C; piped/`--json` callers (agents, scripts) block silently and
     // are bounded by a wait budget instead, since there's nothing to draw to and
@@ -660,7 +788,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
             .clone()
             .filter(|r| want_warm && !is_complete_key(store, r)),
         name_read,
-        elsewhere: all_repos
+        elsewhere: args
+            .all_repos
             .then(|| others_open(store, here.as_deref()))
             .flatten(),
     };
@@ -670,14 +799,6 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // an indexer that writes nothing (stopped, or a crashed pass's mark)
     let mut last_version = store.data_version().ok();
     let mut last_write = poll_start;
-    // Rank one deeper than asked: confidence is a comparison against the
-    // runner-up, so normalizing over the returned window made `-l 1` read 1.0
-    // every time — and that reading is what gates `--show`.
-    // `--show` also asks which others are as good, and says how many it left out.
-    let rank_limit = if show { usize::MAX } else { limit.max(2) };
-    let mut total;
-    // whether the anchor's reach split the index's candidates, for the merge
-    let mut reach;
     // A poll that can't answer ([`may_settle_early`]) stays that way until our
     // warm ends or its demand walk does; searching meanwhile re-reads a
     // suspended name index (D25) for nothing, so the loop just watches for
@@ -687,22 +808,22 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let mut last_cost = Duration::ZERO;
     let case_typed = case_typed(query);
     // whether the demand walk had read every file holding the name when the
-    // search behind `hits` began
+    // search behind `found` began
     let mut name_read;
-    let mut hits = loop {
+    let mut found = loop {
         if futile
             && !warm_done.load(std::sync::atomic::Ordering::Relaxed)
             && demanded.load(std::sync::atomic::Ordering::Acquire) == futile_read
             && !INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             && !root.is_some_and(|r| is_complete(store, r))
-            && !(all_repos && others_open(store, here.as_deref()).is_some())
+            && !(args.all_repos && others_open(store, here.as_deref()).is_some())
             && deadline.is_none_or(|d| poll_fits(std::time::Instant::now(), d, last_cost))
         {
             if progress_ui
                 && poll_start.elapsed() >= HEADS_UP_DELAY
                 && last_draw.elapsed() >= PROGRESS_REDRAW
             {
-                draw_progress(store, current, &label);
+                draw_progress(store, asked.checkout, &label);
                 drew_progress = true;
                 last_draw = std::time::Instant::now();
             }
@@ -711,29 +832,26 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         }
         // the warm registers a repo it's indexing for the first time, and
         // again under a new id when a `--drop` raced it
-        if current.is_none() || polling {
-            current = checkout_here(store);
+        if asked.checkout.is_none() || polling {
+            asked.checkout = root.and_then(|r| checkout_at(store, r));
         }
         // before the search, so every file holding the name is in what it read
         let read_before = demanded.load(std::sync::atomic::Ordering::Acquire);
         name_read = read_before;
         let searched_at = std::time::Instant::now();
         *in_search.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        let searched = scope(current).search(store, query, current, &ctx, rank_limit);
+        let searched = asked.search(store);
         *in_search.lock().unwrap_or_else(|e| e.into_inner()) = false;
         match searched {
             Ok(m) => {
                 last_cost = searched_at.elapsed();
-                total = m.total;
-                reach = m.reach;
-                let h = m.hits;
                 if !polling {
-                    break h;
+                    break m;
                 }
                 // as of the search's start: a demand walk finishing during it
                 // committed files the search may not have read
                 let unread = unread(store, read_before);
-                let shown = shown(args, cwd.as_deref(), root, &h);
+                let shown = asked.shown(&m.hits);
                 let answered = shown
                     .first()
                     .is_some_and(|top| held_back_by(top, here.as_deref(), &unread).is_none());
@@ -760,7 +878,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                     !poll_fits(std::time::Instant::now(), d, searched_at.elapsed())
                 });
                 if answered || complete || !indexing || stopped || timed_out {
-                    break h;
+                    break m;
                 }
                 futile = own && !may_settle_early(&shown, here.as_deref(), &unread, case_typed);
                 futile_read = read_before;
@@ -774,7 +892,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                             let r = std::path::Path::new(r);
                             draw_progress(store, checkout_at(store, r), &repo_label(Some(r)));
                         }
-                        None => draw_progress(store, current, &label),
+                        None => draw_progress(store, asked.checkout, &label),
                     }
                     drew_progress = true;
                     last_draw = std::time::Instant::now();
@@ -807,19 +925,14 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
 
     // Staleness: revalidate the files behind the top hits; re-rank once if changed.
     let mut on_disk = OnDisk::default();
-    if !hits.is_empty()
-        && on_disk.revalidate(store, hits.iter().take(limit.max(2)))
-        && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
-    {
-        total = m.total;
-        reach = m.reach;
-        hits = m.hits;
+    if on_disk.revalidate(store, found.hits.iter().take(asked.top)) {
+        asked.search_again(store, &mut found);
     }
 
     // A file gone from disk since its index (a branch switch deleted it) is
     // no answer. Only dropped from this one: revalidation never forgets on a
     // failed read, and the warm the switch sets off reconciles the index.
-    on_disk.drop_gone(&mut hits, &mut total);
+    on_disk.drop_gone(&mut found);
 
     // Untracked non-git dir — nothing persisted, no warmer running — so scan it
     // live in-memory (substring, then fuzzy) and blend with whatever the index
@@ -827,7 +940,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let mut live_scan = None;
     // only this tree's own answer makes its scan unneeded: under `-a`, another
     // checkout's exact match must not hide the definition beside you
-    let answered_here = hits
+    let answered_here = found
+        .hits
         .iter()
         .any(|h| strong(h) && h.root.is_some() && h.root == here);
     if !answered_here
@@ -836,16 +950,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         && let (Some(root), Some(identity)) = (root, &identity)
     {
         let tree = crate::index::LiveTree::new(root, identity.clone());
-        let (tail, cost) = live_fallback(&tree, query, rank_limit, &ctx);
-        hits = crate::search::merge(
-            query,
-            hits,
-            tail.hits,
-            reach || tail.reach,
-            rank_limit,
-            &ctx,
-        );
-        total = total.max(hits.len());
+        let (tail, cost) = live_fallback(&tree, query, asked.depth, &asked.ctx);
+        let reach = found.reach || tail.reach;
+        asked.blend(&mut found, tail.hits, reach);
         live_scan = Some(cost);
     }
 
@@ -857,19 +964,18 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     if show {
         let mut ahead = 0;
         loop {
-            on_disk.drop_gone(&mut hits, &mut total);
-            apply_gates(query, &mut hits);
-            apply_post_filters(args, cwd.as_deref(), root, &mut hits);
-            attach_confidence(&mut hits);
-            let picks = pick_shown(args, &hits, &on_disk.unprintable);
+            on_disk.drop_gone(&mut found);
+            asked.narrow(&mut found.hits);
+            attach_confidence(&mut found.hits);
+            let picks = pick_shown(args, &found.hits, &on_disk.unprintable);
             // with none picked, the list prints
             let listed = if picks.is_empty() { want } else { 0 };
-            let next: Vec<_> = (picks.iter().map(|&i| &hits[i]))
-                .chain(hits.iter().take(listed.max(ahead)))
+            let next: Vec<_> = (picks.iter().map(|&i| &found.hits[i]))
+                .chain(found.hits.iter().take(listed.max(ahead)))
                 .filter(|h| !on_disk.checked(h))
                 .collect();
             let outdated = if next.is_empty() {
-                match on_disk.read_bodies(store, &mut hits, &picks) {
+                match on_disk.read_bodies(store, &mut found.hits, &picks) {
                     Bodies::Read => break,
                     Bodies::PickOthers => false,
                     Bodies::Outdated => true,
@@ -881,19 +987,8 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
                 // the gates dropped what a hit now gone outranked
                 changed || on_disk.gone.len() > gone
             };
-            if outdated
-                && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
-            {
-                total = m.total;
-                let scanned: Vec<_> = hits
-                    .into_iter()
-                    .filter(|h| h.source == crate::search::Source::Live)
-                    .collect();
-                hits = m.hits;
-                if !scanned.is_empty() {
-                    hits = crate::search::merge(query, hits, scanned, m.reach, rank_limit, &ctx);
-                    total = total.max(hits.len());
-                }
+            if outdated {
+                asked.search_again(store, &mut found);
             }
         }
     }
@@ -904,26 +999,25 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     // name on disk into a definitive miss.
     if moved.is_none()
         && let Some(Staleness(r, head)) = &staleness
-        && shown(args, cwd.as_deref(), root, &hits).is_empty()
+        && asked.shown(&found.hits).is_empty()
     {
         let still = worktree_moved(store, r, head.as_deref());
         *moved = Some(still);
         if still {
             spawn_detached_warm(r);
-        } else if let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit) {
-            total = m.total;
-            hits = m.hits;
+        } else {
+            asked.search_again(store, &mut found);
         }
     }
 
-    on_disk.drop_gone(&mut hits, &mut total);
-    apply_gates(query, &mut hits);
-    apply_post_filters(args, cwd.as_deref(), root, &mut hits);
+    on_disk.drop_gone(&mut found);
+    asked.narrow(&mut found.hits);
+    let Matches {
+        mut hits, total, ..
+    } = found;
     // A filtered search reports what survived the filter — that's the set the
     // caller asked about — counted before any cut.
-    if !args.paths.is_empty() || !args.kinds.is_empty() || !args.langs.is_empty() {
-        total = hits.len();
-    }
+    let total = if args.filters() { hits.len() } else { total };
 
     if hits.is_empty() {
         // Stop a still-running block so the join is prompt, then settle coverage.
@@ -967,13 +1061,13 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         // say where the name actually lives. Only on the miss path, so a normal
         // search never pays for it, and only a definitive one: while the index
         // is incomplete, the scope asked for may be in a file not read yet.
-        let here_id = current.map(|c| c.id);
-        let elsewhere = match scope(current) {
+        let here_id = asked.checkout.map(|c| c.id);
+        let elsewhere = match asked.scope() {
             _ if incomplete => None,
             Scope::Nothing => None,
-            Scope::All => crate::search::scope_miss_owner(store, query, here_id, None, &ctx),
+            Scope::All => crate::search::scope_miss_owner(store, query, here_id, None, &asked.ctx),
             Scope::Checkout(c) => {
-                crate::search::scope_miss_owner(store, query, here_id, Some(c), &ctx)
+                crate::search::scope_miss_owner(store, query, here_id, Some(c), &asked.ctx)
             }
         };
         if let (Some(cost), Some(root)) = (&live_scan, root) {
@@ -981,7 +1075,7 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         }
         // `-a` can't vouch for a checkout nothing has indexed, and warms only
         // the one it runs in: name the others rather than calling it `warming`
-        let incomplete_roots = match scope(current) {
+        let incomplete_roots = match asked.scope() {
             Scope::All if !incomplete => store.incomplete_roots().unwrap_or_default(),
             _ => Vec::new(),
         };
@@ -1234,20 +1328,6 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
 
     // "no answer yet" (2), whether nothing matched or nothing settled
     verdict.into()
-}
-
-/// The hits as the caller would see them: gated and filtered, uncut. What the
-/// poll judges a warming answer by, since a filter can drop the top match.
-fn shown(
-    args: &SearchArgs,
-    cwd: Option<&std::path::Path>,
-    root: Option<&std::path::Path>,
-    hits: &[crate::search::Hit],
-) -> Vec<crate::search::Hit> {
-    let mut hits = hits.to_vec();
-    apply_gates(args.query, &mut hits);
-    apply_post_filters(args, cwd, root, &mut hits);
-    hits
 }
 
 /// What a retry of this search would read that this one hasn't.
@@ -1716,18 +1796,6 @@ fn apply_gates(query: &str, hits: &mut Vec<crate::search::Hit>) {
     crate::search::apply_scope_gate(query, hits);
 }
 
-/// Post-filters: keep only results under a `--path` dir, of a `--kind`, and/or
-/// in a `--lang`.
-fn apply_post_filters(
-    args: &SearchArgs,
-    cwd: Option<&std::path::Path>,
-    root: Option<&std::path::Path>,
-    hits: &mut Vec<crate::search::Hit>,
-) {
-    let filter = post_filter(args, cwd, root);
-    hits.retain(|h| filter.keeps(h));
-}
-
 /// The post-filters as the search reads them. `--path` values may be
 /// absolute or cwd-relative; stored files are repo-root-relative, so they're
 /// normalized first or an absolute path would silently filter everything out.
@@ -1871,51 +1939,6 @@ fn attach_confidence(hits: &mut [crate::search::Hit]) {
             crate::search::match_quality(&hit.features),
             best_other,
         );
-    }
-}
-
-/// The checkouts a search may answer from.
-#[derive(Clone, Copy)]
-enum Scope {
-    /// `--all-repos`, or a directory that isn't a repo rq tracks, asked from.
-    All,
-    Checkout(Checkout),
-    /// A checkout the index hasn't registered yet — its first query, before
-    /// the warm has written anything — or an untracked dir a PATH named.
-    /// Nothing is in scope, not every repo.
-    Nothing,
-}
-
-impl Scope {
-    fn new(all_repos: bool, one_tree: bool, current: Option<Checkout>) -> Scope {
-        match current {
-            _ if all_repos => Scope::All,
-            Some(c) => Scope::Checkout(c),
-            None if one_tree => Scope::Nothing,
-            None => Scope::All,
-        }
-    }
-
-    fn search(
-        self,
-        store: &Store,
-        query: &str,
-        current: Option<Checkout>,
-        ctx: &crate::search::Context,
-        limit: usize,
-    ) -> crate::store::Result<crate::search::Matches> {
-        let only = match self {
-            Scope::All => None,
-            Scope::Checkout(c) => Some(c),
-            Scope::Nothing => {
-                return Ok(crate::search::Matches {
-                    hits: Vec::new(),
-                    total: 0,
-                    reach: false,
-                });
-            }
-        };
-        crate::search::search(store, query, current.map(|c| c.id), only, ctx, limit)
     }
 }
 
@@ -2099,14 +2122,14 @@ impl OnDisk {
         }
     }
 
-    /// Drop the hits in files found deleted, and take them off `total`.
-    fn drop_gone(&self, hits: &mut Vec<crate::search::Hit>, total: &mut usize) {
+    /// Drop the hits in files found deleted, and take them off the total.
+    fn drop_gone(&self, found: &mut Matches) {
         if self.gone.is_empty() {
             return;
         }
-        let before = hits.len();
-        hits.retain(|h| Self::key(h).is_none_or(|key| !self.gone.contains(&key)));
-        *total = total.saturating_sub(before - hits.len());
+        let before = found.hits.len();
+        (found.hits).retain(|h| Self::key(h).is_none_or(|key| !self.gone.contains(&key)));
+        found.total = found.total.saturating_sub(before - found.hits.len());
     }
 }
 
