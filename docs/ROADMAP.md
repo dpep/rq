@@ -156,7 +156,7 @@ signal slots into the scorer without threading new parameters.
 - [x] result-opening protocol — every result is a `path:line`
 - [x] native open — `rq -o/--open` jumps to the best match (prompting
       on a TTY with several) and `exec`s the launcher
-      (`RQ_OPEN` template → `code` → `$VISUAL`/`$EDITOR` → print). Bare `rq` stays
+      (`RQ_OPEN` template → `$VISUAL` → `$EDITOR` → print). Bare `rq` stays
       a `path:line` printer
 - [x] browser open — `rq -w/--web` opens the match on its git host, pinned to
       the newest pushed commit in HEAD's history so the link resolves
@@ -214,7 +214,7 @@ model, not leaking a language into `index`/`search`/scoring.
   that scope; `Foo.new` finds the constructor (or the class, when inherited)
 - `-a/--all-repos` — search every indexed repo, not just the current one
 - `-o/--open` — open the best match in your editor; prompts
-  to choose on a TTY with several. Launcher: `RQ_OPEN` → `code` → `$VISUAL`/`$EDITOR`
+  to choose on a TTY with several. Launcher: `RQ_OPEN` → `$VISUAL` → `$EDITOR`
 - `-w/--web` — open the best match on its git host (`$BROWSER` → `open`/`xdg-open`)
 - `--show` — print the definition's source, or each when a few match as well
 - `--usage` — searches per day, by caller and flags

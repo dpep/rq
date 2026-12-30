@@ -5,20 +5,39 @@ jump to it. That's the whole contract. No daemon, no socket — just a CLI call.
 Everything below is a thin wrapper around it. A wrapper of your own can name
 itself with `RQ_CALLER=<name>`, so `rq --usage` counts its calls apart.
 
-## Native (works today)
+## Open from the command line
 
-`rq -o/--open <query>` opens the best match (asking you to choose on a terminal
-with several). The launcher is `RQ_OPEN` → `code` → `$VISUAL`/`$EDITOR` →
-printing the location. `RQ_OPEN` is a template: `{file}` is the absolute path,
-`{line}` the line, `{}` both as `path:line`; a template with none of them gets
-`path:line` appended. Simplest integration: bind a key to `rq -o`. The wrappers
-below are for an interactive fzf picker or a custom flow.
+`rq -o/--open <query>` opens the best match in your editor. On a terminal with
+several matches it asks you to choose; otherwise it takes the top hit. The
+launcher is, in order:
+
+1. `RQ_OPEN`, a command template: `{file}` is the absolute path, `{line}` the
+   line, `{}` both as `path:line`. A template with none of them gets `path:line`
+   appended as its last argument.
+2. `$VISUAL`, then `$EDITOR`. Either may carry arguments (`EDITOR='code --wait'`),
+   and an empty one counts as unset.
+3. Nothing set: rq prints `path:line`.
+
+From `$VISUAL` or `$EDITOR`, rq opens at the line in the vim family, nano, emacs,
+kak and micro (`+LINE FILE`), and in `code`, `codium` and `cursor`
+(`--goto FILE:LINE`). Any other editor gets just the file; use `RQ_OPEN` to give it
+the line.
+
+```sh
+export EDITOR='code --wait'                # VS Code, at the line
+export RQ_OPEN='code --goto'               # VS Code for rq alone, whatever $EDITOR is
+RQ_OPEN='vim +{line} {file}' rq -o Widget  # runs `vim +12 /abs/path/widget.rb`
+RQ_OPEN=subl rq -o Widget                  # runs `subl /abs/path/widget.rb:12`
+```
+
+Simplest integration: bind a key to `rq -o`. The wrappers below are for an
+interactive fzf picker or a custom flow.
 
 An editor that knows the cursor should pass it as `--anchor FILE:LINE[:COL]`:
 rq then ranks the definitions enclosing that line, then the same file and
 nearby directories, first. It reorders and never filters.
 
-## Shell (works today)
+## Shell picker (fzf)
 
 [`script/rq-open`](../script/rq-open) does search → pick → open:
 
