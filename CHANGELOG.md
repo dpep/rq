@@ -34,6 +34,8 @@ and aren't listed; see `git log` for those.
   runner-up that no longer existed.
 - **A file that became a directory or a symlink, or is now ignored and edited, no longer
   answers.** The next match does. An ignored file that hasn't changed still answers.
+- **Two definitions of one name on one line keep their order** from one run to the next,
+  as do equal matches in two checkouts with `-a`.
 
 ## 0.63.1 — 2026-12-29
 

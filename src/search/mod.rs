@@ -1315,7 +1315,17 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize, filter: &Filter) -> usiz
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.name.len().cmp(&b.name.len()))
             .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| (&a.file, a.line).cmp(&(&b.file, b.line)))
+            .then_with(|| {
+                // two on one line differ in the last, two checkouts in the root
+                (&a.file, a.line, &a.root, &a.parent, &a.kind, a.singleton).cmp(&(
+                    &b.file,
+                    b.line,
+                    &b.root,
+                    &b.parent,
+                    &b.kind,
+                    b.singleton,
+                ))
+            })
     });
     let mut slots: Vec<Option<Hit>> = hits.drain(..).map(Some).collect();
     hits.extend(order.into_iter().filter_map(|i| slots[i].take()));
@@ -1504,6 +1514,22 @@ mod tests {
             hit("app/models/a.rb", 9),
         ]);
         assert_eq!(a, b, "ranking must not depend on row order");
+
+        // alike to the line: two classes on it, or two checkouts of the file
+        let on_a_line = |swap: bool| {
+            let mut hits = [("/a", "A"), ("/a", "B"), ("/b", "A")].map(|(root, parent)| Hit {
+                root: Some(root.into()),
+                parent: Some(parent.into()),
+                ..hit("a.rb", 1)
+            });
+            if swap {
+                hits.reverse();
+            }
+            let mut hits = hits.to_vec();
+            sort_and_truncate(&mut hits, 10, &Filter::default());
+            (hits.into_iter().map(|h| (h.root, h.parent))).collect::<Vec<_>>()
+        };
+        assert_eq!(on_a_line(false), on_a_line(true));
         assert_eq!(
             a,
             vec![
