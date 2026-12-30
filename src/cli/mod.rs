@@ -202,8 +202,8 @@ struct Cli {
     ///
     /// On a terminal with several matches, asks which one. Launcher: `RQ_OPEN` (a
     /// template with `{file}`, `{line}`, or `{}` for path:line; with none of them,
-    /// path:line is appended), else VS Code (`code`), else `$VISUAL`/`$EDITOR`,
-    /// else prints path:line.
+    /// path:line is appended), else `$VISUAL`, else `$EDITOR`, else prints
+    /// path:line.
     #[arg(help_heading = "Output", short = 'o', long, conflicts_with_all = ["mode", "json", "ndjson"])]
     open: bool,
 

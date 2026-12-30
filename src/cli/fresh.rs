@@ -453,6 +453,7 @@ fn span_in(lines: &[&str], start: i64, end: i64) -> Option<String> {
 /// `warming`. Returns how long the worktree check took, which paces the next.
 pub(super) fn freshen(session: &mut Session, cli: &Cli) -> Duration {
     let started = std::time::Instant::now();
+    super::query::cap_waits(&session.store, cli.wait, cli.no_wait);
     let Some(here) = session.here.as_mut().filter(|h| h.warms()) else {
         return started.elapsed();
     };

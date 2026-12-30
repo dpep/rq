@@ -187,6 +187,8 @@ enum Waits {
     Pass,
     /// [`Store::stop_waiting_when`].
     Stoppable,
+    /// [`Store::stop_waiting_at`].
+    Until,
 }
 
 /// A parsed file ready to persist — the unit the indexer produces (in parallel)
@@ -539,6 +541,22 @@ fn stoppable_busy(attempt: i32) -> bool {
         return false;
     }
     std::thread::sleep((BUSY_WAIT - waited).min(std::time::Duration::from_millis(10)));
+    true
+}
+
+thread_local!(static STOP_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+
+/// The busy handler [`Store::stop_waiting_at`] installs: [`BUSY_WAIT`], cut
+/// short at the deadline, past which a write still waits out a batch commit.
+fn deadline_busy(attempt: i32) -> bool {
+    let waited = busy_waited(attempt);
+    let late = STOP_AT
+        .get()
+        .is_some_and(|at| std::time::Instant::now() >= at);
+    if waited >= BUSY_WAIT || late && waited >= BOOKKEEPING_WAIT {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(10));
     true
 }
 
@@ -1530,10 +1548,12 @@ impl Store {
 
     /// Record that the worktree matched the index as of `checked_at`.
     pub(crate) fn set_warm_verified(&self, root: &str, stamp: &str, checked_at: i64) -> Result<()> {
-        self.meta_set(
-            &format!("warm_verified:{root}"),
-            &format!("{checked_at}\n{stamp}"),
-        )
+        self.bookkeeping(|| {
+            self.meta_set(
+                &format!("warm_verified:{root}"),
+                &format!("{checked_at}\n{stamp}"),
+            )
+        })
     }
 
     /// The cached branch-changed file list for a repo: `(stamp, computed_at,
@@ -1630,6 +1650,15 @@ impl Store {
         self.conn.busy_handler(Some(stoppable_busy))
     }
 
+    /// Let this connection's writes wait out another writer as a search's do,
+    /// but only until `at`, when its caller has waited as long as it asked to.
+    /// The deadline is the thread's, for the one connection it searches with.
+    pub(crate) fn stop_waiting_at(&self, at: std::time::Instant) -> Result<()> {
+        STOP_AT.set(Some(at));
+        self.waits.set(Waits::Until);
+        self.conn.busy_handler(Some(deadline_busy))
+    }
+
     /// Keep a span counted outside a pass (an older rq's partial index), unless
     /// a pass recorded one meanwhile. Best-effort and without waiting: a busy
     /// writer means a pass, which records its own.
@@ -1670,6 +1699,7 @@ impl Store {
             Waits::Search => self.conn.busy_timeout(BUSY_WAIT),
             Waits::Pass => self.conn.busy_handler(Some(pass_busy)),
             Waits::Stoppable => self.conn.busy_handler(Some(stoppable_busy)),
+            Waits::Until => self.conn.busy_handler(Some(deadline_busy)),
         };
         out
     }

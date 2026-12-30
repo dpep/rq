@@ -5,8 +5,8 @@
 #   rq-open <query>
 #
 # Picking: uses fzf if available (auto-selects a lone match); otherwise opens
-# the top-ranked result. Opening: VS Code (`code --goto`) if present, else
-# $EDITOR, else just prints the location.
+# the top-ranked result. Opening: $VISUAL, else $EDITOR, else just
+# prints the location.
 #
 # `rq -o/--open` does this natively (top match → open). This wrapper stays as
 # the reference for an interactive fzf picker or a custom flow — it's just `rq`,
@@ -44,12 +44,13 @@ line="${loc##*:}"
 root="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
 target="$root/$file"
 
-if command -v code >/dev/null 2>&1; then
-  exec code --goto "$target:$line"
-elif [ -n "${EDITOR:-}" ]; then
-  case "$EDITOR" in
-    *vim*|*nvim*) exec "$EDITOR" "+$line" "$target" ;;
-    *)            exec "$EDITOR" "$target" ;;
+# unquoted, as the variable may carry arguments (`code --wait`)
+editor="${VISUAL:-${EDITOR:-}}"
+if [ -n "$editor" ]; then
+  case "$editor" in
+    *vi*)           exec $editor "+$line" "$target" ;;
+    *code*|*cursor*) exec $editor --goto "$target:$line" ;;
+    *)              exec $editor "$target" ;;
   esac
 else
   echo "$target:$line"

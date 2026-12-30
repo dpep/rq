@@ -9,8 +9,20 @@ and aren't listed; see `git log` for those.
 
 ## Unreleased
 
+### Changed
+
+- **`--open` uses your editor, not VS Code because it's installed.** The order is
+  `RQ_OPEN`, `$VISUAL`, `$EDITOR`, then printing `path:line`. If you relied on `code`
+  being found, set `EDITOR='code --wait'` or `RQ_OPEN='code --goto'`. `script/rq-open`
+  follows `$VISUAL` and `$EDITOR` too.
+
 ### Fixed
 
+- **`--wait 2` answers in about 2 seconds, and `--no-wait` at once, while another rq
+  holds the index.** Reading in an edited match, or noting that a miss was checked,
+  could wait 3 seconds more for the other's write.
+- **`$VISUAL` and `$EDITOR` can carry arguments**, as in `EDITOR='code --wait'`, which
+  failed with "cannot run".
 - **Ctrl-C always quits.** While a search at a terminal waited on an index being built,
   Ctrl-C could go unanswered until a long database query ended. rq now has half a second
   to print the matches so far, and quits then whatever it is doing; a second Ctrl-C quits

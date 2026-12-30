@@ -2861,7 +2861,6 @@ fn open_launches_the_top_hit() {
         .args(["--open", "user"])
         .env_remove("EDITOR")
         .env_remove("VISUAL")
-        .env("PATH", "/nonexistent") // hide any `code` on PATH
         .output()
         .expect("run rq");
     let printed = String::from_utf8_lossy(&run.stdout);
@@ -2869,6 +2868,70 @@ fn open_launches_the_top_hit() {
         printed.trim().ends_with("user.rb:1"),
         "prints resolved path:line: {printed}"
     );
+}
+
+#[test]
+fn open_runs_the_editor_the_environment_names_at_the_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, db) = scratch("open-editor");
+    fs::write(dir.join("user.rb"), "\nclass User\nend\n").unwrap();
+    rq(&db, &dir, &["--index"]);
+    // stand-ins that print what they were handed
+    let bin = dir.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["code", "vim", "other"] {
+        let at = bin.join(name);
+        fs::write(&at, format!("#!/bin/sh\necho {name} \"$@\"\n")).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let opened = |visual: &str, editor: &str| {
+        let run = rq_cmd(&db, &dir)
+            .args(["--open", "user"])
+            .env("PATH", &path)
+            .env("VISUAL", visual)
+            .env("EDITOR", editor)
+            .env_remove("RQ_OPEN")
+            .output()
+            .expect("run rq");
+        let out = String::from_utf8_lossy(&run.stdout).trim().to_string();
+        out.replace(&format!("{}/", dir.canonicalize().unwrap().display()), "")
+    };
+    assert_eq!(opened("vim", "other"), "vim +2 user.rb");
+    assert_eq!(opened("", "code --wait"), "code --wait --goto user.rb:2");
+    assert_eq!(opened("", "other"), "other user.rb");
+    // an editor nobody named isn't guessed at, though `code` is on PATH
+    assert_eq!(opened("", ""), "user.rb:2");
+}
+
+#[test]
+fn a_bounded_search_does_not_outwait_another_writer() {
+    let (dir, db) = scratch("wait-locked");
+    fs::write(dir.join("a.rb"), "class Widget\nend\n").unwrap();
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    // the match is edited, so the search has something to write
+    fs::write(dir.join("a.rb"), "\n\nclass Widget\nend\n").unwrap();
+    let holder = rusqlite::Connection::open(&db).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // under the 3 s a write waits otherwise
+    let soon = std::time::Duration::from_millis(2500);
+    for (bound, query) in [
+        (&["--no-wait"][..], "Widget"),
+        (&["--no-wait"], "Nothing"),
+        (&["--wait", "500ms"], "Widget"),
+        (&["--wait", "500ms"], "Nothing"),
+        (&["--wait", "1500ms", "--show"], "Widget,Nothing"),
+    ] {
+        let start = std::time::Instant::now();
+        // the detached child has its own, longer wait
+        let alone = [("RQ_WARM_DETACH", "0")];
+        let (_, out, err) = rq_full(&db, &dir, &[&[query], bound].concat(), &alone, None);
+        let took = start.elapsed();
+        assert!(took < soon, "{query} {bound:?}: {took:?} {out}{err}");
+        assert_eq!(out.contains("a.rb"), query != "Nothing", "{out}{err}");
+    }
+    holder.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]
@@ -7450,7 +7513,7 @@ fn rq_open_offers_the_picker_only_result_lines() {
     fs::create_dir(&stubs).unwrap();
     for (name, body) in [
         ("fzf", "tee /dev/stderr | sed -n 2p"),
-        ("code", "echo \"$2\""),
+        ("code", "echo \"$3\""),
     ] {
         let path = stubs.join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -7479,6 +7542,7 @@ fn rq_open_offers_the_picker_only_result_lines() {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("script/rq-open"))
         .arg("e")
         .env("PATH", path)
+        .env("VISUAL", "code --wait")
         .current_dir(&dir)
         .output()
         .unwrap();

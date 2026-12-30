@@ -68,7 +68,7 @@ pub(super) fn finish_open(
 }
 
 /// Launch the editor on `file:line`, resolving the command in order: `RQ_OPEN`
-/// template → VS Code (`code`) → `$VISUAL`/`$EDITOR` → print the location. The
+/// template → `$VISUAL` → `$EDITOR` → print the location. The
 /// chosen command replaces this process via `exec`.
 fn launch_editor(file: &std::path::Path, line: i64) -> Result<(), Failure> {
     use std::os::unix::process::CommandExt;
@@ -117,24 +117,26 @@ fn open_command(file: &std::path::Path, line: i64, loc: &str) -> Option<(String,
         }
     }
 
-    if on_path("code") {
-        return Some(("code".into(), vec!["--goto".into(), loc.into()]));
+    // either may carry arguments (`code --wait`), and an empty one is unset
+    let (prog, mut args) = ["VISUAL", "EDITOR"].iter().find_map(|var| {
+        let set = std::env::var_os(var)?.to_string_lossy().into_owned();
+        let mut words = set.split_whitespace().map(str::to_string);
+        Some((words.next()?, words.collect::<Vec<_>>()))
+    })?;
+    let name = std::path::Path::new(&prog)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is = |names: &[&str]| names.iter().any(|n| name.contains(n));
+    // at the line, for the editors whose way of saying so is known
+    if is(&["vi", "nano", "emacs", "kak", "micro"]) {
+        args.extend([format!("+{line}"), fstr]);
+    } else if is(&["code", "codium", "cursor"]) {
+        args.extend(["--goto".to_string(), loc.to_string()]);
+    } else {
+        args.push(fstr);
     }
-
-    if let Some(ed) = std::env::var_os("VISUAL").or_else(|| std::env::var_os("EDITOR")) {
-        let ed = ed.to_string_lossy().into_owned();
-        let l = ed.to_ascii_lowercase();
-        // line-aware launch for the common terminal editors; others just get the file
-        if ["vim", "nvim", "vi", "nano", "emacs", "kak", "micro"]
-            .iter()
-            .any(|e| l.contains(e))
-        {
-            return Some((ed, vec![format!("+{line}"), fstr]));
-        }
-        return Some((ed, vec![fstr]));
-    }
-
-    None
+    Some((prog, args))
 }
 
 /// `--web`: open `hit` on its git host. Pinned to the newest pushed sha in HEAD's

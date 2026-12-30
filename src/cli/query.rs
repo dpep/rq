@@ -517,11 +517,22 @@ pub(super) fn cmd_show_each(
     ExitCode::from(outcome.expect("several names"))
 }
 
+/// Have `--wait` cap every wait from here on, another writer's lock included.
+pub(super) fn cap_waits(store: &Store, wait: Option<Duration>, no_wait: bool) {
+    if let Some(bound) = wait.or(no_wait.then_some(Duration::ZERO)) {
+        let _ = store.stop_waiting_at(std::time::Instant::now() + bound);
+    }
+}
+
 pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let _timer = crate::trace::Timer::start("search done");
     let t_setup = std::time::Instant::now();
     // Brackets the warm decision as well as the session, so it outlives both.
     let setup_span = crate::profile::span("setup");
+    // `--show a,b` is one call, capped once ([`freshen`])
+    if !(args.batch && args.show) {
+        cap_waits(&session.store, args.wait, args.no_wait);
+    }
     // `-a` reads every checkout, so none may be one deleted from disk
     if args.all_repos {
         crate::index::prune_missing_checkouts(&session.store);
