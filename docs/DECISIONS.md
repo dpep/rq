@@ -5277,7 +5277,7 @@ print, output goes from a median 421 characters to 629, and at p99 from 1,556 to
 
 *Newly printed winners, read by hand.* All 203 from a sample of names defined more than
 once in 12 Rails apps the rule was not set on: 6 wrong (3%), five of them a migration's
-top-level class over the product's nested one (`CreateTicket`), one a cucumber helper
+top-level class over the product's nested one (`CreateTicket`; D79), one a cucumber helper
 module. 9 more are arguable, mostly a generator's template app. An earlier 48 had 3
 wrong, from sample and benchmark code (D78). Each says on stderr how many it left out.
 
@@ -5300,10 +5300,10 @@ with nothing said; it prints one again, now with the other 1,137 disclosed on st
 as `not_shown`.
 
 *Rejected:*
-- **Migrations as secondary code, as tests are.** What prompted this was stub classes in
-  mastodon's migrations. Owners named in full already settle them; of 2,906 queries the
-  penalty changed whether six printed one, several or a list. It would put a framework's
-  directory in the ranker for that.
+- **Migrations as secondary code, as tests are.** Superseded by D79. The evidence here was
+  six of 2,906 queries whose outcome changed between one, several and a list, and
+  mastodon's stubs, which owners named in full settle. It counted outcomes and not
+  winners, and missed what the reading above shows: five of the six wrong winners.
 - **An exact match that is weak, over close prefixes.** Django's `year` printed a one-line
   field. The list stays.
 - **`--open` and `--web`** still act on the top match, prompting at a terminal.
@@ -5353,3 +5353,57 @@ put 129 recall sources up and 14 down, but lost a #1 (`cre*upl`: a glob fits `cr
 as well as `CreateUserUploads`), and dropped a migration's `decrypt` below a `Decrypt` type.
 
 *Reverses if:* a project keeps its product under one of these names at the top level.
+
+## D79 — A migration gives way to the product's definition of the same name
+
+**Adopted**, 2026-12-29. Supersedes D77's rejection. A migration is named for what it does,
+at the top level, so `class CreateTicket < ActiveRecord::Migration` beat
+`Service::AI::Tool::CreateTicket`, and a migration's stub `Account` followed the model.
+Read by hand, migrations were five of `--show`'s six wrong single winners (D77).
+
+*The rule.* A numbered file directly in a directory whose name contains `migrat` is
+`support_path` code (D78). The number is what makes it one: Rails, Django, Knex and Hanami
+all load migrations by it, and code *about* migrations never has it
+(`active_record/migration/`, `django/db/migrations/`, discourse's `migrations/` tooling).
+So the directory needs no exceptions, and `src/app/shop/migrations/` counts too.
+
+*Giving way only to the same name* is what keeps a migration findable by its own. The test
+penalty (400) on 4,460 names defined only in migrations lost 90 of their #1s, `CreateUsers`
+to `CreateUsersControllerPatch` among them; a flat 200 lost 24. This loses none.
+
+*Measured.* Every name defined both in a migration and in product code, and up to 1,500 a
+repo defined only in migrations. The rule was set on zammad, openproject, redmine, mastodon,
+discourse and saleor; held out were 13 Rails apps and netbox, zulip, wagtail and
+readthedocs:
+
+| | names | migration #1 before | after |
+|---|---|---|---|
+| both, design | 256 | 76 | 0 |
+| both, held out | 325 | 109 | 0 |
+| only in migrations, design | 4,460 | 4,457 | 4,457 |
+| only in migrations, held out | 5,919 | 5,919 | 5,919 |
+
+`--show` on the 325: one body for 43 → 178, several 200 → 86, the list 82 → 61. The 110
+held-out winners that changed, read by hand: 94 are the product's definition, 16 no better
+or worse than before (`up`, `down` and `change`; another copy in a data script or a
+generator's template), none worse.
+
+Held out means unread results: directory listings that included nine of these apps suggested
+the `migrat` test, and one result, spree's `decrypt`, helped show it should be the same name.
+
+*Recall* (`make recall BASE=main --anchored` against 0.63.0, with D76's and D78's amendments):
+1 source up, 8 down, no lost #1 or top 10; 5,158 first on both sides; regress 60 of 63 both.
+Anchored: 1 up, 0 down of 1,585.
+
+*Its own copy doesn't fold.* Repeat declarations of one nested name are one result, kept
+where it ranks best. A migration reopening `Billing::Account` would fold into the product's,
+and a search narrowed to `db/migrate` would then find nothing. Support code folds only with
+its own.
+
+*Left out:* helpers in a migration directory, which have no number. OpenProject's
+`db/migrate/tables/announcements.rb` still wins `Announcements`; 45 of its 101 such names
+do, and one name in the other three repos checked. Counting all of `db/migrate/` would fix
+them at the cost of a second rule for one repo. Also Alembic's `versions/` (hashes), and
+data scripts outside a migration directory (forem's `lib/data_update_scripts/`).
+
+*Reverses if:* a project numbers product files in such a directory.

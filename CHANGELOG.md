@@ -11,6 +11,11 @@ and aren't listed; see `git log` for those.
 
 ### Changed
 
+- **A database migration no longer beats product code of the same name.**
+  `rq --show CreateTicket` prints the class in `app/`, not the migration. That is a
+  numbered file in a directory named for migrations, such as `db/migrate/` or
+  `shop/migrations/`. A migration still comes first when only it has the name, and
+  when you search in or anchor to its directory.
 - **Benchmarks and samples give way only to the same name.** 0.63.0 ranked them
   below any prefix match, so `rq load_cert` found `load_cert_chain` first when
   `load_cert` was defined in `sample/`.

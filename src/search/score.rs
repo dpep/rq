@@ -1514,22 +1514,39 @@ fn names_tests(name: &str) -> bool {
 }
 
 /// The directory of supporting code `file` belongs to, with a trailing `/`:
-/// a benchmark, sample or integration tree. Such code is as good an answer as
-/// any until the product defines the same name (DECISIONS D78).
+/// a benchmark, sample or integration tree, or the migrations beside it. Such
+/// code is as good an answer as any until the product defines the same name
+/// (DECISIONS D78, D79).
 ///
 /// Libraries give their own code these names too (`lib/benchmark/`,
 /// `internal/integration/`), so a benchmark tree counts only beside the source
 /// and the vaguer names only at the root.
 pub(crate) fn support_tree(file: &str) -> Option<&str> {
-    let (above, name) = dirs(file).find(|&(above, name)| match name {
+    let tree = dirs(file).find(|&(above, name)| match name {
         "bench" | "benches" | "benchmark" | "benchmarks" => !above
             .split('/')
             .any(|d| matches!(d, "lib" | "src" | "app") || names_tests(d) || names_examples(d)),
         "sample" | "samples" | "integration" => above.is_empty(),
         _ => false,
-    })?;
-    let slash = usize::from(!above.is_empty());
-    Some(&file[..=above.len() + slash + name.len()])
+    });
+    match tree {
+        Some((above, name)) => {
+            let slash = usize::from(!above.is_empty());
+            Some(&file[..=above.len() + slash + name.len()])
+        }
+        None => migrations_dir(file),
+    }
+}
+
+/// The directory of a database migration: a numbered file directly in a
+/// directory named for migrations (`db/migrate/`, `shop/migrations/`). The
+/// number is what tells one from code about migrations
+/// (`db/migrations/operations.py`).
+fn migrations_dir(file: &str) -> Option<&str> {
+    let (dir, name) = file.rsplit_once('/')?;
+    let last = dir.rsplit_once('/').map_or(dir, |(_, d)| d);
+    (name.starts_with(|c: char| c.is_ascii_digit()) && last.contains("migrat"))
+        .then(|| &file[..=dir.len()])
 }
 
 /// The test or example tree `file` belongs to, with a trailing `/`: the
@@ -1616,7 +1633,7 @@ mod tests {
     }
 
     #[test]
-    fn support_code_is_benchmarks_and_root_samples() {
+    fn support_code_is_benchmarks_root_samples_and_numbered_migrations() {
         for (file, want) in [
             ("benchmark/vec.rb", Some("benchmark/")),
             ("bench/cart/run.js", Some("bench/")),
@@ -1626,6 +1643,18 @@ mod tests {
             ),
             ("samples/basic/app.rb", Some("samples/")),
             ("integration/apps/rack/app/health.rb", Some("integration/")),
+            (
+                "db/migrate/20200102030405_add_widget.rb",
+                Some("db/migrate/"),
+            ),
+            (
+                "engines/shop/db/post_migrate/20200102030405_drop_widget.rb",
+                Some("engines/shop/db/post_migrate/"),
+            ),
+            (
+                "src/app/shop/migrations/0001_initial.py",
+                Some("src/app/shop/migrations/"),
+            ),
             // inside the source, the name is the library's own
             ("lib/benchmark/timing.rb", None),
             ("src/sample/mod.rs", None),
@@ -1636,6 +1665,13 @@ mod tests {
             // a test tree is test code already
             ("test/bench/run.js", None),
             ("test/integration/cart/index.js", None),
+            // code about migrations, and numbered files that aren't one
+            ("lib/record/migration/compatibility.rb", None),
+            ("db/migrations/operations/fields.py", None),
+            ("db/migrate/helpers/tables.rb", None),
+            ("migrations/core/lib/step.rb", None),
+            ("config/initializers/001_boot.rb", None),
+            ("20200102030405_add_widget.rb", None),
         ] {
             assert_eq!(support_tree(file), want, "{file}");
         }

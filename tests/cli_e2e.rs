@@ -807,6 +807,85 @@ fn show_prints_the_definition_named_in_full_over_nested_namesakes() {
 }
 
 #[test]
+fn a_migration_ranks_below_product_code_of_the_same_name() {
+    let (dir, db) = scratch("migrations");
+    let migration = "db/migrate/20200102030405_archive_widget.rb";
+    let reopened = "db/migrate/20200102030407_fix_totals.rb";
+    let files = [
+        (
+            migration,
+            "class ArchiveWidget\n  class Account\n    def stub; end\n  end\n  def migrate; end\nend\n",
+        ),
+        (
+            "db/migrate/20200102030406_add_color.rb",
+            "class AddColor\n  def color; end\nend\n",
+        ),
+        (
+            "app/jobs/widgets.rb",
+            "module Jobs::Nightly::Widgets\n  class ArchiveWidget\n    def product; end\n  end\nend\n",
+        ),
+        (
+            "app/jobs/add_color_to_widgets.rb",
+            "class AddColorToWidgets\n  def perform\n    1\n  end\nend\n",
+        ),
+        (
+            "app/account.rb",
+            "module Billing\n  class Account\n    def product; end\n  end\nend\n",
+        ),
+        (
+            reopened,
+            "module Billing\n  class Account\n    def stub; end\n  end\nend\n",
+        ),
+        (
+            "shop/migrations/0001_initial.py",
+            "def fill_totals():\n    return 1\n",
+        ),
+        (
+            "shop/totals.py",
+            "class Totals:\n    def fill_totals(self): pass\n",
+        ),
+    ];
+    for (file, src) in files {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, src).unwrap();
+    }
+    git_init_commit(&dir);
+    let first = |args: &[&str]| {
+        let (_, out) = rq(&db, &dir, &[args, &["-J"]].concat());
+        json(out.lines().next().unwrap())["file"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    assert_eq!(first(&["ArchiveWidget"]), "app/jobs/widgets.rb");
+    assert_eq!(first(&["Account"]), "app/account.rb");
+    assert_eq!(first(&["fill_totals"]), "shop/totals.py");
+    let (_, out, err) = rq_full(&db, &dir, &["--show", "ArchiveWidget"], &[], None);
+    assert!(
+        out.contains("def product") && !out.contains("def migrate"),
+        "{out}"
+    );
+    assert!(
+        err.contains("1 more") && err.contains("migrations"),
+        "{err}"
+    );
+
+    // named so that only the migration matches exactly
+    assert_eq!(
+        first(&["AddColor"]),
+        "db/migrate/20200102030406_add_color.rb"
+    );
+    assert_eq!(first(&["ArchiveWidget::Account"]), migration);
+    // asked of the migrations, or from inside one
+    assert_eq!(first(&["ArchiveWidget", "db/migrate"]), migration);
+    assert_eq!(first(&["Account", reopened]), reopened);
+    let sibling = "db/migrate/20200102030406_add_color.rb:2";
+    assert_eq!(first(&["ArchiveWidget", "--anchor", sibling]), migration);
+}
+
+#[test]
 fn show_answers_each_of_several_names() {
     let (dir, db) = scratch("show-several");
     fs::write(

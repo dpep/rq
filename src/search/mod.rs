@@ -123,7 +123,7 @@ pub(crate) struct Anchor {
     /// plugin declares them; empty when no plugin handles the file.
     reach: Vec<&'static str>,
     /// The test, example or support tree holding the anchor's file
-    /// (`examples/blog/`, `bench/`), whose definitions take no secondary
+    /// (`examples/blog/`, `db/migrate/`), whose definitions take no secondary
     /// penalty.
     tree: Option<String>,
     /// The checkout on disk, when known: where the anchor file's imports are
@@ -777,9 +777,9 @@ fn edited(h: &Hit) -> f64 {
         .sum()
 }
 
-/// A benchmark or sample gives way to a definition of the same name outside
-/// them, and to nothing else: `Router` still finds the benchmark's before
-/// `RouterTracing` (D78).
+/// A benchmark, sample or migration gives way to a definition of the same name
+/// outside them, and to nothing else: `AddColor` still finds the migration
+/// before `AddColorJob` (D79).
 fn support_gives_way(hits: &mut [Hit]) {
     if !hits.iter().any(supports) {
         return;
@@ -896,7 +896,10 @@ fn outnamed(top: &Hit, other: &Hit) -> bool {
 pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static str)> {
     let top = &hits[shown[0]];
     let mut counts = [
-        (0, "in tests, examples, benchmarks or generated code"),
+        (
+            0,
+            "in tests, examples, benchmarks, migrations or generated code",
+        ),
         (0, "in another scope"),
         (0, "ranked lower"),
     ];
@@ -1306,8 +1309,8 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize) -> usize {
 /// file they are one definition declared more than once: TypeScript's overload
 /// signatures, Rust's `#[cfg]` alternatives.
 ///
-/// A benchmark's stand-in for a product class isn't a reopening of it: folded, a
-/// PATH naming the benchmark would find nothing.
+/// A migration's or benchmark's stand-in for a product class isn't a reopening
+/// of it: folded, a PATH naming the migration would find nothing.
 fn collapse_declarations(hits: &mut Vec<Hit>) {
     // a class method and an instance method of one name are two definitions
     type Key<'a> = (
@@ -2252,6 +2255,7 @@ mod tests {
 
     #[test]
     fn support_code_gives_way_only_to_its_own_name() {
+        let migration = "db/migrate/20200102030405_archive_widget.rb";
         let store = store_of(&[
             // each named differently from the product's nearest
             ("bench/router.rb", None, "Router", Kind::Class),
@@ -2261,6 +2265,8 @@ mod tests {
             // each defined by the product too
             ("bench/cart/vec.rb", None, "Vec3", Kind::Class),
             ("lib/shapes.rb", Some("A::B::C"), "Vec3", Kind::Class),
+            (migration, None, "ArchiveWidget", Kind::Class),
+            ("lib/jobs.rb", Some("A::B::C"), "ArchiveWidget", Kind::Class),
         ]);
         let first = |q: &str, active: &str, anchor: Option<&str>| {
             let anchor = anchor.map(|f| Anchor::new("local:/tmp/x".into(), f.into(), 1, &[]));
@@ -2275,11 +2281,12 @@ mod tests {
         assert_eq!(first("Router", "", None), "bench/router.rb");
         assert_eq!(first("Gateway", "", None), "integration/gateway.rb");
         assert_eq!(first("Vec3", "", None), "lib/shapes.rb");
-        // one being written is still not the product's definition
-        assert_eq!(first("Vec3", "bench/cart/vec.rb", None), "lib/shapes.rb");
+        // a migration being written is still not the product's definition
+        assert_eq!(first("ArchiveWidget", migration, None), "lib/jobs.rb");
         // the whole of the anchor's tree is its context
         let run = Some("bench/router/run.rb");
         assert_eq!(first("Vec3", "", run), "bench/cart/vec.rb");
+        assert_eq!(first("ArchiveWidget", "", run), "lib/jobs.rb");
     }
 
     #[test]

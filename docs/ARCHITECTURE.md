@@ -547,8 +547,9 @@ why a result ranked where it did:
   for TS/JS, its directory otherwise (a Go package, a Rust module and its
   children; D60, D61)
 - **support path** — benchmarks (`bench/`, `benches/`, `benchmark(s)/`, unless
-  inside `lib/`, `src/` or `app/`), and root `sample(s)/` and `integration/`
-  trees (D78). Such a
+  inside `lib/`, `src/` or `app/`), root `sample(s)/` and `integration/` trees
+  (D78), and database migrations: a numbered file directly in a directory named
+  for them (`db/migrate/2024…_x.rb`, `shop/migrations/0001_x.py`; D79). Such a
   definition gives up 200, and its `recency` and `branch`, only when the results
   hold one of the same name outside secondary code. It never falls behind a longer
   or differently spelled name on that account. Settled over the results
