@@ -5420,6 +5420,12 @@ from a checked file. After the first round each looks further down the ranking (
 …), and a round's files are refreshed with one walk and one write. With 3,000 of 4,000
 matches renamed, `-l 1` takes about a second; one file at a time took 29.
 
+*An mtime taken mid-write.* A file rewritten in place is empty for a moment, and on APFS
+can keep that moment's mtime once whole. So the stat comes before the read, and an empty
+file written in the last 100 ms is stored without an mtime and read again. A file written
+in several chunks can be caught partway the same way; that one isn't covered, since
+distrusting every fresh mtime made each edit read as not indexed yet.
+
 *What `not_shown` promises.* Files that no longer exist aren't counted, which costs a
 `stat` for each file left out, up to 300: on discourse's `initialize` all of them took
 `-l 1` from 17 to 23 ms. Past that the count is the index's. A definition renamed or added in a file that wasn't

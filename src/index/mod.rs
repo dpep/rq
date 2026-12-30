@@ -1485,6 +1485,8 @@ fn parse_file(
     let ext = file.extension().and_then(|e| e.to_str())?;
     let plugin = lang::plugin_for_extension(ext)?;
     let rel = index_key(root, file)?;
+    // before the read, as in [`refresh_files`]
+    let mtime = settled_mtime(&std::fs::metadata(file).ok()?);
     let source = read_source(file).ok()?;
     // pre-filter: skip the expensive parse on files that can't hold the match
     if !needles.is_empty() && !needles.iter().any(|n| may_hold_name(&source, n)) {
@@ -1513,7 +1515,7 @@ fn parse_file(
     Some(crate::store::FileSymbols {
         path: rel,
         language: plugin.language().to_string(),
-        mtime: file_mtime(file),
+        mtime,
         content_hash,
         generated: is_generated(&source),
         symbols,
@@ -2517,19 +2519,20 @@ pub(crate) fn refresh_files(
     // it. An unchanged mtime is the same skip the indexer's walk makes.
     let mut moved = Vec::new();
     for (i, rel) in rels.iter().enumerate() {
-        let mtime = file_mtime(&root.join(rel));
+        let stat = std::fs::metadata(root.join(rel)).ok();
+        let mtime = stat.as_ref().and_then(mtime_of);
         if mtime.is_none() || store.file_mtime(checkout.id, rel)? != Some(mtime) {
-            moved.push((i, *rel, mtime));
+            moved.push((i, *rel, stat));
         }
     }
     // a file no pass would read now (ignored since) waits for a sweep to drop it
-    let on_disk = moved.iter().filter(|(_, _, mtime)| mtime.is_some());
+    let on_disk = moved.iter().filter(|(_, _, stat)| stat.is_some());
     let (reached, _) = walk_reaches(root, on_disk.map(|(_, rel, _)| *rel));
 
     let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
     let mut updated = Vec::new();
-    for (i, rel, mtime) in moved {
-        if mtime.is_some() && reached.get(rel).is_none() {
+    for (i, rel, stat) in moved {
+        if stat.is_some() && reached.get(rel).is_none() {
             continue;
         }
         let path = root.join(rel);
@@ -2541,11 +2544,12 @@ pub(crate) fn refresh_files(
             }
             Err(_) => continue, // unreadable now — leave it, don't forget
         };
+        let mtime = stat.as_ref().and_then(settled_mtime);
         let hash = content_hash(&source);
         if store.file_unchanged(checkout.id, rel, &hash)? {
             // touched, not edited: remember the new mtime so the next check stats
             // instead of reading it again
-            store.set_file_mtime(checkout.id, rel, mtime)?;
+            store.set_file_mtime(checkout.id, rel, mtime, &hash)?;
             continue;
         }
         let ext = path
@@ -2711,6 +2715,18 @@ fn content_hash(source: &str) -> String {
 
 fn file_mtime(path: &Path) -> Option<i64> {
     mtime_of(&std::fs::metadata(path).ok()?)
+}
+
+/// The mtime to store for what's read after this stat. A file rewritten in
+/// place is empty for a moment, and can keep that moment's mtime once it's
+/// whole; so an empty one written just now has none to store, and the next
+/// check reads it again.
+fn settled_mtime(meta: &std::fs::Metadata) -> Option<i64> {
+    const WRITING: i64 = 100_000_000; // ns
+    let mtime = mtime_of(meta)?;
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
+    let settled = meta.len() > 0 || now.is_ok_and(|now| now.as_nanos() as i64 - mtime > WRITING);
+    settled.then_some(mtime)
 }
 
 fn mtime_of(meta: &std::fs::Metadata) -> Option<i64> {

@@ -757,18 +757,24 @@ impl Store {
     }
 
     /// Record a file's current mtime without touching its symbols — for a file
-    /// whose content was confirmed unchanged.
+    /// whose content was confirmed to be `content_hash` still. A no-op when
+    /// another writer has stored other content since: stamped, that content
+    /// would read as current until the next edit.
     pub(crate) fn set_file_mtime(
         &self,
         checkout: i64,
         path: &str,
         mtime: Option<i64>,
+        content_hash: &str,
     ) -> Result<()> {
         self.conn
             .prepare_cached(
-                "UPDATE checkout_files SET mtime = ?3 WHERE checkout_id = ?1 AND path = ?2",
+                "UPDATE checkout_files SET mtime = ?3 WHERE checkout_id = ?1 AND path = ?2
+                 AND file_id IN (SELECT id FROM files WHERE content_hash = ?4 AND path = ?2
+                                 AND repository_id = (SELECT repository_id FROM checkouts
+                                                      WHERE id = ?1))",
             )?
-            .execute(params![checkout, path, mtime])?;
+            .execute(params![checkout, path, mtime, content_hash])?;
         Ok(())
     }
 
@@ -3114,6 +3120,15 @@ mod tests {
             !store
                 .file_unchanged(checkout.id, "missing.rb", "abc")
                 .unwrap()
+        );
+
+        // an mtime is for the content it was read with
+        let stamp = |mtime, hash| store.set_file_mtime(checkout.id, "a.rb", Some(mtime), hash);
+        stamp(1, "abc").unwrap();
+        stamp(2, "xyz").unwrap();
+        assert_eq!(
+            store.file_mtime(checkout.id, "a.rb").unwrap(),
+            Some(Some(1))
         );
     }
 

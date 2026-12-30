@@ -152,6 +152,35 @@ fn refresh_remembers_a_touch_and_still_sees_the_next_edit() {
     );
 }
 
+/// A writer truncates before it writes, and the whole file can keep the mtime
+/// the empty one was read under.
+#[test]
+fn a_file_read_as_it_was_being_rewritten_is_read_again() {
+    let dir = Scratch::new("rewriting");
+    let path = dir.join("a.rb");
+    let just_now = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    let write = |source: &str, after: u64| {
+        fs::write(&path, source).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(just_now + std::time::Duration::from_secs(after))
+            .unwrap();
+    };
+    let mut store = Store::open_in_memory().unwrap();
+
+    write("", 0);
+    index::index_path(&mut store, &dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let repo = store.checkout(&root.to_string_lossy()).unwrap().unwrap();
+    let mut refresh = || index::refresh_file(&mut store, repo, &root, "a.rb").unwrap();
+    write("class Alpha\nend\n", 0);
+    assert_eq!(refresh(), Refresh::Updated, "indexed while empty");
+
+    write("", 1);
+    assert_eq!(refresh(), Refresh::Updated);
+    write("class Alpha\nend\n", 1);
+    assert_eq!(refresh(), Refresh::Updated, "refreshed while empty");
+}
+
 #[test]
 fn refresh_leaves_a_file_an_ignore_rule_now_excludes() {
     let dir = Scratch::new("stale-ignored");

@@ -35,6 +35,8 @@ and aren't listed; see `git log` for those.
 - **`--show` checks every definition it prints against the file.** After an edit,
   rename or delete it could print the wrong lines, or a heading with nothing under
   it, when the first matches were in changed files, and asking again didn't help.
+- **A file rq read while it was being rewritten isn't taken for an empty one.** Its
+  definitions could stay missing until the next edit.
 - **`not_shown`, and the count on stderr, leave out files deleted since the index**, up to
   300 files of matches. A definition renamed in a file `--show` didn't print still counts
   until the index reads that file.
