@@ -4892,6 +4892,35 @@ fn a_name_added_by_an_edit_is_never_a_definitive_miss() {
     assert_eq!(codes.last(), Some(&0), "{codes:?}");
 }
 
+/// The index can take an edit in while a miss asks whether the worktree moved:
+/// "nothing moved" then says the search is out of date, not that it was right.
+#[test]
+fn a_miss_searches_again_once_told_nothing_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, db) = scratch("miss-overtaken");
+    let (repo, bin) = (dir.join("repo"), dir.join("bin"));
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(repo.join("a.rb"), "class Widget\nend\n").unwrap();
+    git_init_commit(&repo);
+    rq(&db, &repo, &["--index"]);
+    fs::write(repo.join("a.rb"), "class Widget\n  def added; end\nend\n").unwrap();
+
+    // a `git` that has the edit indexed before it answers
+    let path = std::env::var("PATH").unwrap();
+    let shim = format!(
+        "#!/bin/sh\nPATH='{path}'\n'{}' --index >/dev/null 2>&1\nexec git \"$@\"\n",
+        env!("CARGO_BIN_EXE_rq")
+    );
+    fs::write(bin.join("git"), shim).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let shimmed = format!("{}:{path}", bin.display());
+    let env = [("RQ_WARM_DETACH", "0"), ("PATH", shimmed.as_str())];
+    let (code, out, err) = rq_full(&db, &repo, &["added", "-J"], &env, None);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(json(&out)["signature"], "def added; end", "{out}");
+}
+
 #[test]
 fn a_miss_on_an_edited_complete_repo_says_how_far_its_index_got() {
     let (dir, db) = scratch("edited-miss");
