@@ -122,8 +122,9 @@ pub(crate) struct Anchor {
     /// The language tags the anchor's file can refer to definitions in, as its
     /// plugin declares them; empty when no plugin handles the file.
     reach: Vec<&'static str>,
-    /// The test or example tree holding the anchor's file (`examples/blog/`),
-    /// whose definitions take no secondary penalty.
+    /// The test, example or support tree holding the anchor's file
+    /// (`examples/blog/`, `bench/`), whose definitions take no secondary
+    /// penalty.
     tree: Option<String>,
     /// The checkout on disk, when known: where the anchor file's imports are
     /// resolved.
@@ -152,7 +153,9 @@ impl Anchor {
         let scope = innermost.map_or_else(Vec::new, path);
         let opened = around().map(path).collect();
         let reach = crate::lang::reachable_from(&file);
-        let tree = score::secondary_tree(&file).map(str::to_string);
+        let tree = score::secondary_tree(&file)
+            .or_else(|| score::support_tree(&file))
+            .map(str::to_string);
         Anchor {
             root,
             file,
@@ -650,12 +653,12 @@ fn constructs(h: &Hit) -> bool {
         .any(|f| matches!(f.name, "constructor" | "exact"))
 }
 
-/// Did `h` take the test, generated or example penalty?
+/// Is `h` in a test, generated code, an example, or code supporting the product?
 fn secondary(h: &Hit) -> bool {
     h.features.iter().any(|f| {
         matches!(
             f.name,
-            "test_path" | "test_scope" | "generated" | "example_path"
+            "test_path" | "test_scope" | "generated" | "example_path" | "support_path"
         )
     })
 }
@@ -686,8 +689,10 @@ fn relate(query: &str, hits: &mut [Hit], anchor: Option<&Anchor>) {
         {
             h.score -= h.features.remove(i).value;
         }
+        set_support(h, 0.0);
     }
     top_level(query, hits, anchor);
+    support_gives_way(hits);
 }
 
 /// The definition a query names in full is the one it means when others only
@@ -771,6 +776,41 @@ fn edited(h: &Hit) -> f64 {
         .map(|f| f.value)
         .sum()
 }
+
+/// A benchmark or sample gives way to a definition of the same name outside
+/// them, and to nothing else: `Router` still finds the benchmark's before
+/// `RouterTracing` (D78).
+fn support_gives_way(hits: &mut [Hit]) {
+    if !hits.iter().any(supports) {
+        return;
+    }
+    let product: HashSet<String> = hits
+        .iter()
+        .filter(|h| !secondary(h))
+        .map(|h| h.name.clone())
+        .collect();
+    for h in hits.iter_mut().filter(|h| product.contains(&h.name)) {
+        let penalty = SUPPORT_PENALTY * score::match_quality(&h.features) + edited(h);
+        set_support(h, -penalty);
+    }
+}
+
+fn supports(h: &Hit) -> bool {
+    h.features.iter().any(|f| f.name == "support_path")
+}
+
+/// Set what `h` gives up as support code; nothing when it isn't any.
+fn set_support(h: &mut Hit, value: f64) {
+    if let Some(f) = h.features.iter_mut().find(|f| f.name == "support_path") {
+        h.score += value - f.value;
+        f.value = value;
+    }
+}
+
+/// Past what a body, path, depth and kind add together, and the lead at which
+/// `--show` counts a match beaten; short of the gap down to a prefix match.
+/// What an edit adds is given up on top.
+const SUPPORT_PENALTY: f64 = 200.0;
 
 /// Sized below a kind step (15): past that, Ruby's reopened builtins (`class
 /// String` in a core extension) outrank the real namespaced classes.
@@ -856,7 +896,7 @@ fn outnamed(top: &Hit, other: &Hit) -> bool {
 pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static str)> {
     let top = &hits[shown[0]];
     let mut counts = [
-        (0, "in tests, examples or generated code"),
+        (0, "in tests, examples, benchmarks or generated code"),
         (0, "in another scope"),
         (0, "ranked lower"),
     ];
@@ -1265,6 +1305,9 @@ fn sort_and_truncate(hits: &mut Vec<Hit>, limit: usize) -> usize {
 /// types in Rust, and showing one row too many is the cheaper mistake. In one
 /// file they are one definition declared more than once: TypeScript's overload
 /// signatures, Rust's `#[cfg]` alternatives.
+///
+/// A benchmark's stand-in for a product class isn't a reopening of it: folded, a
+/// PATH naming the benchmark would find nothing.
 fn collapse_declarations(hits: &mut Vec<Hit>) {
     // a class method and an instance method of one name are two definitions
     type Key<'a> = (
@@ -1273,6 +1316,7 @@ fn collapse_declarations(hits: &mut Vec<Hit>) {
         Option<&'a str>,
         &'a str,
         &'a str,
+        bool,
         bool,
     );
     let mut first: foldhash::HashMap<Key, usize> = Default::default();
@@ -1286,6 +1330,7 @@ fn collapse_declarations(hits: &mut Vec<Hit>) {
             hit.name.as_str(),
             hit.kind.as_str(),
             hit.singleton,
+            supports(hit),
         );
         match first.get(&key) {
             Some(&at) => {
@@ -2203,6 +2248,52 @@ mod tests {
         let compact = [row("Report", Some("Admin"), "lib/x.rb", (1, 9))];
         let anchor = Anchor::new("local:/tmp/x".into(), "lib/x.rb".into(), 2, &compact);
         assert_eq!(first("Account#open?", Some(anchor)), "app/account_open.rb");
+    }
+
+    #[test]
+    fn support_code_gives_way_only_to_its_own_name() {
+        let store = store_of(&[
+            // each named differently from the product's nearest
+            ("bench/router.rb", None, "Router", Kind::Class),
+            ("lib/router_tracing.rb", None, "RouterTracing", Kind::Class),
+            ("integration/gateway.rb", None, "Gateway", Kind::Class),
+            ("lib/shop.rb", Some("Shop"), "gateway", Kind::Method),
+            // each defined by the product too
+            ("bench/cart/vec.rb", None, "Vec3", Kind::Class),
+            ("lib/shapes.rb", Some("A::B::C"), "Vec3", Kind::Class),
+        ]);
+        let first = |q: &str, active: &str, anchor: Option<&str>| {
+            let anchor = anchor.map(|f| Anchor::new("local:/tmp/x".into(), f.into(), 1, &[]));
+            let ctx = Context {
+                active: ActiveFiles::new([active.to_string()]),
+                anchor,
+                ..Context::default()
+            };
+            let hits = search(&store, q, None, None, &ctx, 10).unwrap().hits;
+            hits[0].file.clone()
+        };
+        assert_eq!(first("Router", "", None), "bench/router.rb");
+        assert_eq!(first("Gateway", "", None), "integration/gateway.rb");
+        assert_eq!(first("Vec3", "", None), "lib/shapes.rb");
+        // one being written is still not the product's definition
+        assert_eq!(first("Vec3", "bench/cart/vec.rb", None), "lib/shapes.rb");
+        // the whole of the anchor's tree is its context
+        let run = Some("bench/router/run.rb");
+        assert_eq!(first("Vec3", "", run), "bench/cart/vec.rb");
+    }
+
+    #[test]
+    fn merging_settles_what_depends_on_the_other_set() {
+        let ctx = Context::default();
+        let ask = |defs: &[(&str, Option<&str>, &str, Kind)]| {
+            let hits = search(&store_of(defs), "Vec3", None, None, &ctx, 10);
+            hits.unwrap().hits
+        };
+        let indexed = ask(&[("lib/shapes.rb", Some("A::B::C"), "Vec3", Kind::Class)]);
+        let live = ask(&[("bench/vec.rb", None, "Vec3", Kind::Class)]);
+        assert!(live[0].score > indexed[0].score);
+        let merged = merge("Vec3", indexed, live, false, 10, &ctx);
+        assert_eq!(merged[0].file, "lib/shapes.rb");
     }
 
     #[test]

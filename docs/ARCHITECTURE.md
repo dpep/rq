@@ -539,9 +539,6 @@ why a result ranked where it did:
 - **example path** — so does a definition under an example, demo or docs app
   (`examples/`, `example/`, `_examples/`, `demo/`, `demos/`, `docs/`,
   `dev-docs/`; not `doc/`, often a library's own package) — `example_path` (D29).
-  A benchmark or sample tree (`bench/`, `benches/`, `benchmark(s)/`, `sample(s)/`)
-  counts too, and `integration/` as a test tree, unless it is inside `lib/`,
-  `src/` or `app/`, where the name is the library's own (D78).
   None of the three applies in the `--anchor`'s own file: asked from inside a
   test, that file's definitions are the context (D31). Nor to a definition in
   the anchor's own tree, the innermost test or example directory holding it and
@@ -549,6 +546,14 @@ why a result ranked where it did:
   outside its language's private scope as the plugin declares it: its own file
   for TS/JS, its directory otherwise (a Go package, a Rust module and its
   children; D60, D61)
+- **support path** — benchmarks (`bench/`, `benches/`, `benchmark(s)/`, unless
+  inside `lib/`, `src/` or `app/`), and root `sample(s)/` and `integration/`
+  trees (D78). Such a
+  definition gives up 200, and its `recency` and `branch`, only when the results
+  hold one of the same name outside secondary code. It never falls behind a longer
+  or differently spelled name on that account. Settled over the results
+  (`support_path`, 0 when nothing shares the name), and not at all for a
+  definition in the anchor's own support directory
 - **visibility** — a definition its language marks private/protected takes a
   small penalty (public API over internal helpers; a tiebreaker, never a
   filter — and unknown visibility carries no signal). Sourced per language:

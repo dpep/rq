@@ -5330,4 +5330,26 @@ their own files, which is what `--anchor` is for.
 *Left out:* `tool/` and `script/`. Discourse's AI tools and automation scripts are product
 code, and Ruby's `tool/` is not; the name doesn't say.
 
+*Amended the same day (after 0.63.0).* The rule above shipped in 0.63.0 and was too strong
+and too broad. A flat 400 crosses the gap to a prefix match, so an exact name that lives
+only in these trees lost to a longer one: `load_cert` to `load_cert_chain`, `Router` to
+`RouterTracing`, `ADD_WARDEN` to `ADD_WARDEN_WARNING`. And Go's `internal/integration/` and
+`pkg/sample/`, Python's `shop/integration/` and a `packages/integration/` are product code:
+there `--show Gateway` printed a `gateway` function alone. The recall set could see neither,
+since it leaves out names defined only in benches.
+
+Now these trees are `support_path` code. A definition there gives up 200, plus what recency
+and branch gave it, only when the results hold a definition of the same name outside
+secondary code; otherwise nothing. Settling exact against exact is all the evidence ever
+asked for. `sample`, `samples` and `integration` count only at the root of the repo; the
+bench names as before. An anchor in one counts the whole tree, not one level of it.
+
+0.63.0's own wins hold (`Vec`, `Health`). Of the hunt's 11,243 queries over 18 repos, 0.63.0
+and this put a different definition first in 75, nearly all an exact name in a bench back
+over a longer, differently spelled or test one.
+
+*Rejected:* giving way to any match that answers the words as well, whatever its name. It
+put 129 recall sources up and 14 down, but lost a #1 (`cre*upl`: a glob fits `create_upload`
+as well as `CreateUserUploads`), and dropped a migration's `decrypt` below a `Decrypt` type.
+
 *Reverses if:* a project keeps its product under one of these names at the top level.

@@ -9,6 +9,15 @@ and aren't listed; see `git log` for those.
 
 ## Unreleased
 
+### Changed
+
+- **Benchmarks and samples give way only to the same name.** 0.63.0 ranked them
+  below any prefix match, so `rq load_cert` found `load_cert_chain` first when
+  `load_cert` was defined in `sample/`.
+- **`sample/`, `samples/` and `integration/` are support code only at the root of
+  the repo.** Product code in `internal/integration/` or `pkg/sample/` ranks normally
+  again.
+
 ### Fixed
 
 - **An edit no longer changes which Ruby definition a full name means.** With only
