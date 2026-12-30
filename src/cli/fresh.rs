@@ -89,8 +89,8 @@ impl<'a> Fresh<'a> {
                 attach_confidence(&mut found.hits);
                 picks = self.picks(asked.args, &found.hits);
             }
-            // with none picked, the list prints
-            let listed = if picks.is_empty() { asked.args.want } else { 0 };
+            // with none picked, the list prints; confidence is over the runner-up
+            let listed = if picks.is_empty() { asked.args.want } else { 0 }.max(2);
             let next: Vec<_> = (picks.iter().map(|&i| &found.hits[i]))
                 .chain(found.hits.iter().take(listed.max(ahead)))
                 .filter(|h| !self.on_disk.checked(h))

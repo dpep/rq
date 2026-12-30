@@ -5437,9 +5437,11 @@ matches renamed, `-l 1` takes about a second; one file at a time took 29.
 *The list, `--open` and `--web`* go by the same rounds, with the first `--limit` rows
 where `--show` has its picks. Those searches rank everything, not the window: a round can
 only look ahead in what was ranked, and the index still ranks what a deleted file held, so
-`-l 1` with its top two deleted found nothing. When another writer holds the index, a row
+`-l 1` with its top two deleted found nothing. The runner-up is checked whatever the limit,
+since confidence is measured against it. When another writer holds the index, a row
 that moves up is only looked for on disk. On an unchanged tree there is one search and no
-further `stat`: every row in the window was checked by the first look.
+further `stat`: every row in the window was checked by the first look, bar those a filter
+let up into it.
 
 *What may print.* A row carries the hash of the content its lines count in, from the
 `files` row the search joins anyway, and its signature and body are filled only from bytes

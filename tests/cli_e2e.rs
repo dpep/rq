@@ -844,6 +844,38 @@ fn a_list_and_open_check_what_moves_up_too() {
     }
 }
 
+/// Confidence is over the runner-up, so one that's gone can't lower it: a cut
+/// to one match says what a reindex would.
+#[test]
+fn confidence_is_over_a_runner_up_that_is_still_there() {
+    let class = |n: usize| format!("class C{n}\n  def settle; end\nend\n");
+    // the runner-up went, with or without one to take its place
+    for (kept, deleted) in [(1, 2..6), (2, 2..5)] {
+        let (dir, db) = scratch("runner-up");
+        for n in 1..=5 {
+            fs::write(dir.join(format!("c{n}.rb")), class(n)).unwrap();
+        }
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        let ask = |form: &[&str]| {
+            let args = [form, &["settle", "-l", "1", "-J", "-v"]].concat();
+            let (code, out, err) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+            assert_eq!(code, 0, "{err}");
+            let row = json(first_line(&out));
+            let searches = err.matches("search \"settle\": recall").count();
+            ((row["confidence"].clone(), row["total"].clone()), searches)
+        };
+        let forms = [&[][..], &["--show"]];
+        for form in forms {
+            assert_eq!(ask(form).1, 1, "nothing changed");
+        }
+        deleted.for_each(|n| fs::remove_file(dir.join(format!("c{n}.rb"))).unwrap());
+        let stale = forms.map(|form| ask(form).0);
+        rq(&db, &dir, &["--index"]);
+        assert_eq!(stale, forms.map(|form| ask(form).0), "{kept} kept");
+    }
+}
+
 #[test]
 fn a_list_after_many_changes_takes_a_few_searches() {
     let src = |n: usize| format!("class C{n:03}\n  def settle; end\nend\n");
