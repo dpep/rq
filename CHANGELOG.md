@@ -11,11 +11,11 @@ and aren't listed; see `git log` for those.
 
 ### Fixed
 
-- **A filter finds its match however many better ones there are elsewhere.** A PATH,
+- **A filter finds an exact or prefix match however many others rank above it.** A PATH,
   `-k`, `-x` or a kind word was applied to the best 200 or so, so `rq go z` said "no
   matches" when 211 files elsewhere defined a `go`. So did `rq Cart app` when `lib/` held
-  the better of a class's two declarations. `total` now counts every match the
-  filter keeps.
+  the better of a class's two declarations. `total` counts every match the search would
+  list with that filter.
 - **The first search of a big repo no longer hangs when rq has only seen a tiny one.**
   Searching a one-file repo and then rails took over a minute instead of a second, and
   so did every search after it if you gave up. An index already in that state recovers
