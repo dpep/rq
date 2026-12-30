@@ -91,10 +91,28 @@ pub(super) fn clear_progress() {
     let _ = std::io::stderr().flush();
 }
 
-/// The definition's source line (trimmed) at `line` of `path`. Best-effort.
-pub(super) fn read_signature(path: &std::path::Path, line: i64) -> Option<String> {
-    let src = crate::index::read_source(path).ok()?;
-    signature_in(&src.lines().collect::<Vec<_>>(), line)
+/// Fill each hit's definition line, and with `bodies` its full source, reading
+/// each file once: one can hold thousands of the matches. Best-effort.
+pub(super) fn read_definitions(hits: &mut [crate::search::Hit], bodies: bool) {
+    let mut by_file: HashMap<PathBuf, Vec<&mut crate::search::Hit>> = HashMap::new();
+    for hit in hits {
+        if let Some(root) = &hit.root {
+            let path = std::path::Path::new(root).join(&hit.file);
+            by_file.entry(path).or_default().push(hit);
+        }
+    }
+    for (path, hits) in by_file {
+        let Ok(source) = crate::index::read_source(&path) else {
+            continue;
+        };
+        let lines: Vec<&str> = source.lines().collect();
+        for hit in hits {
+            hit.signature = signature_in(&lines, hit.line);
+            if bodies {
+                hit.body = span_in(&lines, hit.line, hit.end_line.unwrap_or(hit.line));
+            }
+        }
+    }
 }
 
 /// One stream, many questions: a row tagged with the query it answers, the
@@ -106,19 +124,14 @@ struct Tagged<'a> {
     hit: &'a crate::search::Hit,
 }
 
-/// `--show`: print each hit's full source span. JSON adds it as `body`: one
-/// object for a single match, the list's shape for several.
+/// `--show`: print each hit's full source span, already read. JSON has it as
+/// `body`: one object for a single match, the list's shape for several.
 pub(super) fn show_definitions(
     args: &SearchArgs,
     hits: &mut [crate::search::Hit],
     left_out: &[(usize, &str)],
 ) -> Result<(), Failure> {
     for hit in hits.iter_mut() {
-        let end = hit.end_line.unwrap_or(hit.line);
-        hit.body = hit.root.as_deref().and_then(|root| {
-            let path = std::path::Path::new(root).join(&hit.file);
-            span_in(&crate::index::read_source(&path).ok()?, hit.line, end)
-        });
         hit.not_shown = left_out.iter().map(|(n, _)| n).sum();
     }
     if args.out != Output::Text {
@@ -181,11 +194,10 @@ fn heading(hit: &crate::search::Hit, query: &str, c: Option<&str>) -> String {
     )
 }
 
-/// Lines `start..=end` (1-based, inclusive) of already-read `content`, joined —
-/// clamped to the file's bounds. `None` if `start` is past the end.
-fn span_in(content: &str, start: i64, end: i64) -> Option<String> {
+/// Lines `start..=end` (1-based, inclusive) of a file split into `lines`,
+/// joined — clamped to the file's bounds. `None` if `start` is past the end.
+fn span_in(lines: &[&str], start: i64, end: i64) -> Option<String> {
     let s = usize::try_from(start).ok()?.checked_sub(1)?;
-    let lines: Vec<&str> = content.lines().collect();
     if s >= lines.len() {
         return None;
     }

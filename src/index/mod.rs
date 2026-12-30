@@ -2483,9 +2483,22 @@ fn trunk_ref(root: &Path) -> Option<String> {
     })
 }
 
-/// Lazily revalidate one indexed file against disk: re-extract it if its content
+/// [`refresh_files`] of one file.
+pub(crate) fn refresh_file(
+    store: &mut Store,
+    checkout: Checkout,
+    root: &Path,
+    rel: &str,
+) -> Result<Refresh, Box<dyn std::error::Error>> {
+    let outcome = refresh_files(store, checkout, root, &[rel])?;
+    Ok(outcome.into_iter().next().expect("one per file"))
+}
+
+/// Lazily revalidate indexed files against disk: re-extract each if its content
 /// changed and a pass would still read it ([`walk_reaches`]). This is the
-/// staleness check search runs over its top results.
+/// staleness check search runs over its top results. One outcome per file, in
+/// order. Taken together because a branch switch changes thousands at once,
+/// and the walk and the write cost about the same for one as for hundreds.
 ///
 /// It deliberately **never forgets** a file: a failed read isn't proof of
 /// deletion (a wrong checkout root, a transient FS error, or a race all look the
@@ -2493,64 +2506,76 @@ fn trunk_ref(root: &Path) -> Option<String> {
 /// whole indexes when a stale checkout root made every read fail. Genuine
 /// deletions are reconciled by an indexing pass ([`run_index`]), which sees the
 /// whole tree at once and can tell "gone" from "couldn't read one file".
-pub(crate) fn refresh_file(
+pub(crate) fn refresh_files(
     store: &mut Store,
     checkout: Checkout,
     root: &Path,
-    rel: &str,
-) -> Result<Refresh, Box<dyn std::error::Error>> {
-    let path = root.join(rel);
+    rels: &[&str],
+) -> Result<Vec<Refresh>, Box<dyn std::error::Error>> {
     // Stat before reading: an edit landing mid-read then leaves an mtime newer
     // than what was hashed, so the next check reads again rather than trusting
     // it. An unchanged mtime is the same skip the indexer's walk makes.
-    let mtime = file_mtime(&path);
-    if mtime.is_some() && store.file_mtime(checkout.id, rel)? == Some(mtime) {
-        return Ok(Refresh::Unchanged);
+    let mut moved = Vec::new();
+    for (i, rel) in rels.iter().enumerate() {
+        let mtime = file_mtime(&root.join(rel));
+        if mtime.is_none() || store.file_mtime(checkout.id, rel)? != Some(mtime) {
+            moved.push((i, *rel, mtime));
+        }
     }
     // a file no pass would read now (ignored since) waits for a sweep to drop it
-    if mtime.is_some() && walk_reaches(root, [rel]).0.get(rel).is_none() {
-        return Ok(Refresh::Unchanged);
-    }
-    let source = match read_source(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => {
-            return Ok(Refresh::Missing);
+    let on_disk = moved.iter().filter(|(_, _, mtime)| mtime.is_some());
+    let (reached, _) = walk_reaches(root, on_disk.map(|(_, rel, _)| *rel));
+
+    let mut outcomes: Vec<Refresh> = rels.iter().map(|_| Refresh::Unchanged).collect();
+    let mut updated = Vec::new();
+    for (i, rel, mtime) in moved {
+        if mtime.is_some() && reached.get(rel).is_none() {
+            continue;
         }
-        Err(_) => return Ok(Refresh::Unchanged), // unreadable now — leave it, don't forget
-    };
-    let hash = content_hash(&source);
-    if store.file_unchanged(checkout.id, rel, &hash)? {
-        // touched, not edited: remember the new mtime so the next check stats
-        // instead of reading it again
-        store.set_file_mtime(checkout.id, rel, mtime)?;
-        return Ok(Refresh::Unchanged);
-    }
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    let plugin = lang::plugin_for_extension(ext);
-    let symbols = match plugin {
-        Some(plugin) => on_parse_stack(|| plugin.extract(rel, &source)),
-        None => Vec::new(),
-    };
-    // the plugin knows its language even when a file parses to zero symbols
-    let language = plugin.map_or("unknown", |p| p.language());
-    store.replace_files(
-        checkout,
-        &[crate::store::FileSymbols {
+        let path = root.join(rel);
+        let source = match read_source(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => {
+                outcomes[i] = Refresh::Missing;
+                continue;
+            }
+            Err(_) => continue, // unreadable now — leave it, don't forget
+        };
+        let hash = content_hash(&source);
+        if store.file_unchanged(checkout.id, rel, &hash)? {
+            // touched, not edited: remember the new mtime so the next check stats
+            // instead of reading it again
+            store.set_file_mtime(checkout.id, rel, mtime)?;
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let plugin = lang::plugin_for_extension(ext);
+        let symbols = match plugin {
+            Some(plugin) => on_parse_stack(|| plugin.extract(rel, &source)),
+            None => Vec::new(),
+        };
+        // the plugin knows its language even when a file parses to zero symbols
+        let language = plugin.map_or("unknown", |p| p.language());
+        updated.push(crate::store::FileSymbols {
             path: rel.to_string(),
             language: language.to_string(),
             mtime,
             content_hash: hash,
             generated: is_generated(&source),
             symbols: Some(symbols),
-        }],
-    )?;
-    // Off the sweep path, a changed file is most likely an edit in progress;
-    // if it's later discarded, the staleness check has to know to look.
-    let _ = store.note_edited_file(checkout.id, rel);
-    Ok(Refresh::Updated)
+        });
+        outcomes[i] = Refresh::Updated;
+    }
+    if !updated.is_empty() {
+        store.replace_files(checkout, &updated)?;
+        // Off the sweep path, a changed file is most likely an edit in progress;
+        // if it's later discarded, the staleness check has to know to look.
+        let _ = store.note_edited_files(checkout.id, updated.iter().map(|f| f.path.as_str()));
+    }
+    Ok(outcomes)
 }
 
 /// A file's definitions as it stands on disk now: the index's rows when they

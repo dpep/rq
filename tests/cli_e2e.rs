@@ -727,6 +727,80 @@ fn show_with_a_limit_prints_that_many_exact_matches() {
 }
 
 #[test]
+fn show_prints_no_definition_an_edit_moved_renamed_or_deleted() {
+    // no warm between: what's printed is right because it was checked
+    let class = |n: usize| format!("class C{n:02}\n  def settle\n    :body{n:02}\n  end\nend\n");
+    let file = |n: usize| format!("c{n:02}.rb");
+    type Files = std::ops::Range<usize>;
+    const NONE: Files = 0..0;
+    // (args, deleted, renamed away, moved down, printed, not shown: a rename
+    // in a file left out isn't known until the index reads it)
+    type Case<'a> = (&'a [&'a str], Files, Files, Files, Files, u64);
+    let cases: &[Case] = &[
+        (&["-l", "1"], 1..3, NONE, 3..4, 3..4, 11),
+        (&["-l", "1"], 1..5, NONE, NONE, 5..6, 9),
+        (&["-l", "2"], NONE, 1..6, 6..8, 6..8, 7),
+        (&["-l", "2"], 12..15, NONE, NONE, 1..3, 9),
+        (&["-l", "0"], 5..7, 1..5, 7..15, 7..15, 0),
+        (&[], 1..13, NONE, 13..14, 13..15, 0),
+        (&[], NONE, 1..13, 13..14, 13..15, 0),
+        (&["class", "C14"], NONE, NONE, 14..15, 14..15, 0),
+    ];
+    for (i, (args, deleted, renamed, moved, printed, not_shown)) in cases.iter().enumerate() {
+        let (dir, db) = scratch("show-stale");
+        for n in 1..=14 {
+            fs::write(dir.join(file(n)), class(n)).unwrap();
+        }
+        git_init_commit(&dir);
+        rq(&db, &dir, &["--index"]);
+        for n in deleted.clone() {
+            fs::remove_file(dir.join(file(n))).unwrap();
+        }
+        for n in renamed.clone() {
+            fs::write(dir.join(file(n)), class(n).replace("settle", "other")).unwrap();
+        }
+        for n in moved.clone() {
+            fs::write(dir.join(file(n)), format!("# a\n# b\n# c\n{}", class(n))).unwrap();
+        }
+        let args = match args.first() {
+            Some(&"class") => [&["--show", "-J"], *args].concat(),
+            _ => [&["--show", "settle", "-J"], *args].concat(),
+        };
+        let (code, out, _) = rq_full(&db, &dir, &args, &NO_CHILD, None);
+        assert_eq!(code, 0, "case {i}: {out}");
+        let rows: Vec<_> = out.lines().map(json).collect();
+        let files: Vec<_> = rows.iter().map(|r| r["file"].as_str().unwrap()).collect();
+        let want: Vec<_> = printed.clone().map(file).collect();
+        assert_eq!(files, want, "case {i}");
+        for (row, n) in rows.iter().zip(printed.clone()) {
+            let body = row["body"].as_str().unwrap_or_default();
+            assert!(body.contains(&format!(":body{n:02}")), "case {i}: {row}");
+            assert!(!body.contains('#'), "case {i}: {row}");
+            assert_eq!(
+                row["not_shown"].as_u64().unwrap_or(0),
+                *not_shown,
+                "case {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn show_of_a_name_no_file_holds_any_more_is_no_match_yet() {
+    let (dir, db) = scratch("show-all-gone");
+    for n in 1..=3 {
+        fs::write(dir.join(format!("c{n}.rb")), "def settle\n  1\nend\n").unwrap();
+    }
+    git_init_commit(&dir);
+    rq(&db, &dir, &["--index"]);
+    for n in 1..=3 {
+        fs::remove_file(dir.join(format!("c{n}.rb"))).unwrap();
+    }
+    let (code, out, err) = rq_full(&db, &dir, &["--show", "settle", "-l", "1"], &NO_CHILD, None);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+}
+
+#[test]
 fn show_lists_good_matches_too_long_to_print() {
     let (dir, db) = scratch("show-long");
     for class in ["Cart", "Order"] {

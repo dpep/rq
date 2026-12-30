@@ -15,7 +15,7 @@ pub(crate) use recover::{broken_copy, side_path, side_stores};
 pub(crate) use schema::VERSION;
 pub(crate) use storage::{Held, Storage};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -1398,13 +1398,23 @@ impl Store {
         self.meta_set(&format!("edited:{checkout}"), &files.join("\n"))
     }
 
-    /// Add one file to the edited-file set.
-    pub(crate) fn note_edited_file(&self, checkout: i64, path: &str) -> Result<()> {
+    /// Add files to the edited-file set.
+    pub(crate) fn note_edited_files<'a>(
+        &self,
+        checkout: i64,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
         let mut files = self.edited_files(checkout)?;
-        if files.iter().any(|f| f == path) {
+        let known: HashSet<String> = files.iter().cloned().collect();
+        let before = files.len();
+        files.extend(
+            (paths.into_iter())
+                .filter(|path| !known.contains(*path))
+                .map(str::to_string),
+        );
+        if files.len() == before {
             return Ok(());
         }
-        files.push(path.to_string());
         self.set_edited_files(checkout, &files)
     }
 

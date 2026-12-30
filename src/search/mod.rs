@@ -892,8 +892,13 @@ fn outnamed(top: &Hit, other: &Hit) -> bool {
 }
 
 /// The matches as exact as the first `shown` that it leaves out, counted by
-/// what held them back. `shown` is in rank order.
-pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static str)> {
+/// what held them back. `shown` is in rank order; a hit `gone` says is no
+/// longer on disk isn't counted.
+pub(crate) fn left_out<'a>(
+    hits: &'a [Hit],
+    shown: &[usize],
+    mut gone: impl FnMut(&'a Hit) -> bool,
+) -> Vec<(usize, &'static str)> {
     let top = &hits[shown[0]];
     let mut counts = [
         (
@@ -904,6 +909,9 @@ pub(crate) fn left_out(hits: &[Hit], shown: &[usize]) -> Vec<(usize, &'static st
         (0, "ranked lower"),
     ];
     for i in namesakes(hits, top).filter(|i| shown.binary_search(i).is_err()) {
+        if gone(&hits[i]) {
+            continue;
+        }
         let why = match &hits[i] {
             h if secondary(h) => 0,
             h if outnamed(top, h) => 1,

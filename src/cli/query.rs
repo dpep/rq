@@ -806,9 +806,9 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     let interrupted = INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed);
 
     // Staleness: revalidate the files behind the top hits; re-rank once if changed.
-    let mut gone = Vec::new();
+    let mut on_disk = OnDisk::default();
     if !hits.is_empty()
-        && revalidate_top(store, &hits[..hits.len().min(limit.max(2))], &mut gone)
+        && on_disk.revalidate(store, hits.iter().take(limit.max(2)))
         && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
     {
         total = m.total;
@@ -816,35 +816,10 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         hits = m.hits;
     }
 
-    // A miss on a complete repo is provisional while its worktree has moved
-    // since the index. Settled here, before a last search: asked after it, a
-    // warm's commit landing in between read as "nothing moved" and turned a
-    // name on disk into a definitive miss.
-    if moved.is_none()
-        && let Some(Staleness(r, head)) = &staleness
-        && shown(args, cwd.as_deref(), root, &hits).is_empty()
-    {
-        let still = worktree_moved(store, r, head.as_deref());
-        *moved = Some(still);
-        if still {
-            spawn_detached_warm(r);
-        } else if let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit) {
-            total = m.total;
-            reach = m.reach;
-            hits = m.hits;
-        }
-    }
-
     // A file gone from disk since its index (a branch switch deleted it) is
     // no answer. Only dropped from this one: revalidation never forgets on a
     // failed read, and the warm the switch sets off reconciles the index.
-    let before = hits.len();
-    hits.retain(|h| {
-        !gone
-            .iter()
-            .any(|(root, file)| h.root.as_deref() == Some(root) && h.file == *file)
-    });
-    total = total.saturating_sub(before - hits.len());
+    on_disk.drop_gone(&mut hits, &mut total);
 
     // Untracked non-git dir — nothing persisted, no warmer running — so scan it
     // live in-memory (substring, then fuzzy) and blend with whatever the index
@@ -874,6 +849,68 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
         live_scan = Some(cost);
     }
 
+    // What moved up in place of a hit that went is checked in turn: `--show`
+    // prints a file's lines by number, so every one it prints is of a file
+    // that was checked. Each round looks further ahead than the last, so a
+    // branch switch under thousands of matches takes a few searches, not one
+    // for each `limit` of them.
+    if show {
+        let mut ahead = 0;
+        loop {
+            on_disk.drop_gone(&mut hits, &mut total);
+            apply_gates(query, &mut hits);
+            apply_post_filters(args, cwd.as_deref(), root, &mut hits);
+            attach_confidence(&mut hits);
+            let picks = pick_shown(args, &hits);
+            // with none picked, the list prints
+            let listed = if picks.is_empty() { want } else { 0 };
+            let next: Vec<_> = (picks.iter().map(|&i| &hits[i]))
+                .chain(hits.iter().take(listed.max(ahead)))
+                .filter(|h| !on_disk.checked(h))
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            ahead = (ahead * 4).max(64);
+            let gone = on_disk.gone.len();
+            let changed = on_disk.revalidate(store, next);
+            // the gates dropped what a hit now gone outranked
+            if (changed || on_disk.gone.len() > gone)
+                && let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit)
+            {
+                total = m.total;
+                let scanned: Vec<_> = hits
+                    .into_iter()
+                    .filter(|h| h.source == crate::search::Source::Live)
+                    .collect();
+                hits = m.hits;
+                if !scanned.is_empty() {
+                    hits = crate::search::merge(query, hits, scanned, m.reach, rank_limit, &ctx);
+                    total = total.max(hits.len());
+                }
+            }
+        }
+    }
+
+    // A miss on a complete repo is provisional while its worktree has moved
+    // since the index. Settled here, before a last search: asked after it, a
+    // warm's commit landing in between read as "nothing moved" and turned a
+    // name on disk into a definitive miss.
+    if moved.is_none()
+        && let Some(Staleness(r, head)) = &staleness
+        && shown(args, cwd.as_deref(), root, &hits).is_empty()
+    {
+        let still = worktree_moved(store, r, head.as_deref());
+        *moved = Some(still);
+        if still {
+            spawn_detached_warm(r);
+        } else if let Ok(m) = scope(current).search(store, query, current, &ctx, rank_limit) {
+            total = m.total;
+            hits = m.hits;
+        }
+    }
+
+    on_disk.drop_gone(&mut hits, &mut total);
     apply_gates(query, &mut hits);
     apply_post_filters(args, cwd.as_deref(), root, &mut hits);
     // A filtered search reports what survived the filter — that's the set the
@@ -1043,19 +1080,23 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     attach_confidence(&mut hits);
     // `--show` asks which definition was meant, a question of ranking, as
     // `--open` does; how much of the tree is read is disclosed, not gated on
-    let mut picks = Vec::new();
-    if counted_early && show {
-        if args.limited {
-            picks = crate::search::first_exact(&hits, want);
-        }
-        if picks.is_empty() {
-            picks = crate::search::to_show(&hits, want);
-        }
-    }
+    let picks = if counted_early && show {
+        pick_shown(args, &hits)
+    } else {
+        Vec::new()
+    };
     let left_out = if picks.is_empty() {
         Vec::new()
     } else {
-        crate::search::left_out(&hits, &picks)
+        let mut exists = HashMap::new();
+        crate::search::left_out(&hits, &picks, |h| {
+            h.root.as_deref().is_some_and(|root| {
+                !*exists.entry((root, h.file.as_str())).or_insert_with(|| {
+                    let path = std::path::Path::new(root).join(&h.file);
+                    !matches!(path.try_exists(), Ok(false))
+                })
+            })
+        })
     };
     for hit in &mut hits {
         if let Some(w) = &hit.warming {
@@ -1082,14 +1123,10 @@ pub(super) fn cmd_search(session: &mut Session, args: &SearchArgs) -> Outcome {
     }
 
     // Attach each result's definition line (e.g. `def perform(refund)`) — shown
-    // in text output and carried in JSON. Cheap: only the displayed results.
+    // in text output and carried in JSON — and what `--show` prints. Cheap:
+    // only the displayed results.
     let _signatures_span = crate::profile::span("signatures");
-    for hit in &mut hits {
-        hit.signature = hit
-            .root
-            .as_deref()
-            .and_then(|r| read_signature(&std::path::Path::new(r).join(&hit.file), hit.line));
-    }
+    read_definitions(&mut hits, !picks.is_empty());
     drop(_signatures_span);
 
     // --show: print what `to_show` picked; with nothing picked, fall through
@@ -1884,35 +1921,86 @@ fn install_interrupt_handler() {
     });
 }
 
-/// Revalidate the files behind the top hits against disk — each in the
-/// checkout it was read from — refreshing any that changed, and noting in
-/// `gone` any deleted since. Returns true if anything changed (so the caller
-/// re-runs the search).
-fn revalidate_top(
-    store: &mut Store,
-    hits: &[crate::search::Hit],
-    gone: &mut Vec<(String, String)>,
-) -> bool {
-    use std::collections::HashSet;
-    let mut seen = HashSet::new();
-    let mut changed = false;
-    for hit in hits {
-        let Some(root) = hit.root.as_deref() else {
-            continue;
-        };
-        if !seen.insert((root, hit.file.as_str())) {
-            continue;
-        }
-        let Some(checkout) = store.checkout(root).ok().flatten() else {
-            continue; // a live row: nothing stored to refresh
-        };
-        match crate::index::refresh_file(store, checkout, std::path::Path::new(root), &hit.file) {
-            Ok(crate::index::Refresh::Updated) => changed = true,
-            Ok(crate::index::Refresh::Missing) => gone.push((root.to_string(), hit.file.clone())),
-            _ => {}
-        }
+/// What a search has checked its hits against the disk for.
+#[derive(Default)]
+struct OnDisk {
+    /// The files read, by checkout root and path in it.
+    checked: HashSet<(String, String)>,
+    /// Those of them deleted since the index read them.
+    gone: HashSet<(String, String)>,
+}
+
+impl OnDisk {
+    fn key(hit: &crate::search::Hit) -> Option<(String, String)> {
+        Some((hit.root.clone()?, hit.file.clone()))
     }
-    changed
+
+    /// Whether `hit` stands as the disk has it. One of no checkout does.
+    fn checked(&self, hit: &crate::search::Hit) -> bool {
+        Self::key(hit).is_none_or(|key| self.checked.contains(&key))
+    }
+
+    /// Revalidate the files behind `hits` against disk — each in the checkout
+    /// it was read from, and once — refreshing any that changed, and noting
+    /// any deleted since. Returns true if anything changed (so the caller
+    /// re-runs the search).
+    fn revalidate<'a>(
+        &mut self,
+        store: &mut Store,
+        hits: impl IntoIterator<Item = &'a crate::search::Hit>,
+    ) -> bool {
+        let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
+        for (root, file) in hits.into_iter().filter_map(Self::key) {
+            if self.checked.insert((root.clone(), file.clone())) {
+                by_root.entry(root).or_default().push(file);
+            }
+        }
+        let mut changed = false;
+        for (root, files) in by_root {
+            let Some(checkout) = store.checkout(&root).ok().flatten() else {
+                continue; // live rows: nothing stored to refresh
+            };
+            let at = std::path::Path::new(&root);
+            let rels: Vec<&str> = files.iter().map(String::as_str).collect();
+            let Ok(outcomes) = crate::index::refresh_files(store, checkout, at, &rels) else {
+                continue;
+            };
+            for (file, outcome) in files.into_iter().zip(outcomes) {
+                match outcome {
+                    crate::index::Refresh::Updated => changed = true,
+                    crate::index::Refresh::Missing => {
+                        self.gone.insert((root.clone(), file));
+                    }
+                    crate::index::Refresh::Unchanged => {}
+                }
+            }
+        }
+        changed
+    }
+
+    /// Drop the hits in files found deleted, and take them off `total`.
+    fn drop_gone(&self, hits: &mut Vec<crate::search::Hit>, total: &mut usize) {
+        if self.gone.is_empty() {
+            return;
+        }
+        let before = hits.len();
+        hits.retain(|h| Self::key(h).is_none_or(|key| !self.gone.contains(&key)));
+        *total = total.saturating_sub(before - hits.len());
+    }
+}
+
+/// Which of `hits`, ranked, `--show` prints in full; none means it lists them.
+fn pick_shown(args: &SearchArgs, hits: &[crate::search::Hit]) -> Vec<usize> {
+    let first = if args.limited {
+        crate::search::first_exact(hits, args.want)
+    } else {
+        Vec::new()
+    };
+    if first.is_empty() {
+        crate::search::to_show(hits, args.want)
+    } else {
+        first
+    }
 }
 
 #[cfg(test)]
