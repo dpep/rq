@@ -2,7 +2,9 @@
 
 `rq` (Reference Query) is a **code navigation engine** — it gets you to the
 definition you most likely want, fast. Read [README.md](README.md) for the
-product vision, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design,
+product vision, [docs/USAGE.md](docs/USAGE.md) and
+[docs/OUTPUT.md](docs/OUTPUT.md) for how it behaves,
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design,
 [docs/ROADMAP.md](docs/ROADMAP.md) for what ships when, and
 [docs/DECISIONS.md](docs/DECISIONS.md) for what was considered and turned down —
 check it before proposing an optimization or a ranking signal, because the
@@ -11,6 +13,12 @@ rejections carry the numbers that settled them.
 > **Shipping, maintained tool.** The design docs are the contract — keep them
 > in sync with the code, changing them in the same commit when the design
 > changes.
+
+**User docs.** Each behavior is documented in one place. README.md is the front
+door: what rq is and how to start, readable in a few minutes, linking out for
+detail. Flags, ranking and indexing go in `docs/USAGE.md`; JSON fields, misses,
+exit codes, errors and batch mode in `docs/OUTPUT.md`; opening results and editor
+setup in `docs/EDITORS.md`. The rest of `docs/` is for people working on rq.
 
 ## First principles (do not drift from these)
 
@@ -38,7 +46,8 @@ rejections carry the numbers that settled them.
   and consistent across commands (a repo identity is always `repo`). Route
   single-object commands through the `emit_json` helper. Exit codes stay
   meaningful (0 = something happened/matched, non-zero = nothing). When you add a
-  command, add its structured output and an e2e assertion in the same change;
+  command, add its structured output, its entry in `docs/OUTPUT.md` and an e2e
+  assertion in the same change;
   `every_mode_answers_json` fails until a new mode has a `--json` run.
 
 ## Navigate with rq
@@ -83,7 +92,7 @@ rq/
       ruby/      ← first plugin
       rust/      ← rq dogfoods on its own source
     tests/       ← tests through the crate's internals + fixtures/<lang>/
-  docs/          ← ARCHITECTURE.md, ROADMAP.md, DECISIONS.md
+  docs/          ← user docs (USAGE, OUTPUT, EDITORS), design docs (ARCHITECTURE, DECISIONS, …)
   tests/         ← CLI tests: drive the built binary (common/ is the harness)
 ```
 

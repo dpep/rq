@@ -487,6 +487,11 @@ the *next* query rather than blocking the current one.
 
 ## Search / ranking pipeline
 
+The budget for a first answer is 50 ms, for a search in one repo; `-a` asks a wider
+question and can take longer (D68). A search in a 2,000-definition library, in
+process, takes 0.3 ms at p50 and 1.2 ms at p95 (2026-12-29, M2 MacBook Air with
+other work running).
+
 Staged, early-exit on confidence:
 
 | Layer | What | Notes |
