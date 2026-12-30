@@ -135,6 +135,33 @@ pub(super) fn read_from(scoped: bool, n: usize) -> String {
     )
 }
 
+/// One layer of [`Store::search_candidates`]: the rows `filter`, a condition on
+/// `name_lower` over its own `bound` placeholders, takes. After those it binds
+/// the repository and checkout searched, or unscoped the checkout to prefer,
+/// then the cap.
+fn layer_sql(filter: &str, bound: usize, scoped: bool) -> String {
+    let (from, scope) = if scoped {
+        let scope = format!(
+            "s.repository_id = ?{} AND {}",
+            bound + 1,
+            read_from(true, bound + 2)
+        );
+        (CANDIDATE_FROM.to_string(), scope)
+    } else {
+        // No index leads with the name, so it's a seek per repository. The
+        // planner would read every symbol instead; a `CROSS JOIN` keeps the
+        // order written.
+        let from = CANDIDATE_FROM.replacen(
+            "FROM symbols s",
+            "FROM repositories every CROSS JOIN symbols s ON s.repository_id = every.id",
+            1,
+        );
+        (from, read_from(false, bound + 1))
+    };
+    let cap = bound + if scoped { 3 } else { 2 };
+    format!("SELECT {CANDIDATE_COLS} {from} WHERE {filter} AND {scope} LIMIT ?{cap}")
+}
+
 /// A checkout as the index knows it: the unit coverage, file stats and caches
 /// are kept for, and the repository whose file versions and names it shares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,15 +187,6 @@ enum Waits {
     Pass,
     /// [`Store::stop_waiting_when`].
     Stoppable,
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        // SQLite's recommended pre-close hygiene: refreshes planner statistics
-        // for the query shapes this connection actually ran. Cheap, best-effort,
-        // and a write, so it mustn't hold up the exit behind another writer.
-        let _ = self.bookkeeping(|| self.conn.execute_batch("PRAGMA optimize;"));
-    }
 }
 
 /// A parsed file ready to persist — the unit the indexer produces (in parallel)
@@ -336,6 +354,26 @@ fn stamp(conn: &Connection, key: &str) -> Result<()> {
         params![key, env!("CARGO_PKG_VERSION")],
     )
     .map(drop)
+}
+
+/// Drop the planner statistics an older rq's `PRAGMA optimize` left. Queries
+/// are planned without any (DECISIONS D81): counted while the index held one
+/// small file, they say a scan of `symbols` is as cheap as a seek, and joins
+/// then repeat it for every file.
+fn drop_stats(conn: &Connection) -> Result<()> {
+    let held: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !held {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch("DROP TABLE IF EXISTS sqlite_stat1; DROP TABLE IF EXISTS sqlite_stat4;")?;
+    tx.commit()?;
+    // this connection planned with them already: read the schema again
+    conn.execute_batch("PRAGMA writable_schema = RESET;")
 }
 
 /// A table `schema` creates that the database doesn't have.
@@ -568,6 +606,11 @@ impl Store {
             conn.pragma_query_value(None, "user_version", |r| r.get(0))
         };
         let mut version = user_version(&conn)?;
+        // Before an upgrade, whose steps join too. A newer rq's database is
+        // left as it is, and behind a long writer the next open drops them.
+        if version <= ladder.version {
+            let _ = drop_stats(&conn);
+        }
         // Schema work runs under the write lock, re-reading the version once it
         // holds it: another opener may have laid the schema down meanwhile.
         // Foreign keys are off for it: rebuilding a table (v23) drops one that
@@ -1691,28 +1734,14 @@ impl Store {
             }
         };
         // Run one layer. `filter` holds the layer's own placeholders; the
-        // scope and the cap are bound after them as the next numbered ones.
+        // scope and the cap are bound after them, as `layer_sql` numbers them.
         let fetch = |filter: &str, mut args: Vec<Value>| -> Result<Vec<(i64, SymbolRow)>> {
-            let scope = match only {
-                Some(c) => {
-                    args.push(Value::Integer(c.repo));
-                    args.push(Value::Integer(c.id));
-                    format!(
-                        " AND s.repository_id = ?{} AND {}",
-                        args.len() - 1,
-                        read_from(true, args.len())
-                    )
-                }
-                None => {
-                    args.push(prefer.map_or(Value::Null, Value::Integer));
-                    format!(" AND {}", read_from(false, args.len()))
-                }
-            };
+            let sql = layer_sql(filter, args.len(), only.is_some());
+            match only {
+                Some(c) => args.extend([Value::Integer(c.repo), Value::Integer(c.id)]),
+                None => args.push(prefer.map_or(Value::Null, Value::Integer)),
+            }
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-            let sql = format!(
-                "SELECT {CANDIDATE_COLS} {CANDIDATE_FROM} WHERE {filter}{scope} LIMIT ?{}",
-                args.len()
-            );
             let mut stmt = self.conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), row_to_candidate)?;
             rows.collect()
@@ -2063,6 +2092,62 @@ mod tests {
             .map(|(table, column)| format!("{table}({column})"))
             .collect();
         assert!(scanned.is_empty(), "scanned on delete: {scanned:?}");
+    }
+
+    /// 0.63.1 analyzed the index as it closed. Counted over one small file, its
+    /// statistics made the first search of a big repo scan every symbol for
+    /// each of its files, for minutes.
+    #[test]
+    fn no_statistics_reach_the_planner() {
+        let dir = Scratch::new("stats");
+        let path = dir.join("db");
+        let mut store = Store::open(&path).unwrap();
+        let checkout = store.test_checkout(&RepoIdentity::local("/tmp/x"));
+        store
+            .replace_file_symbols(
+                checkout,
+                "a.rs",
+                "rust",
+                None,
+                "h",
+                &[sym("Widget", Kind::Class, 1, None)],
+            )
+            .unwrap();
+        store.conn.execute_batch("ANALYZE").unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        for (filter, bound) in [
+            ("s.name_lower = ?1", 1),
+            ("s.name_lower >= ?1 AND s.name_lower < ?2", 2),
+        ] {
+            for scoped in [true, false] {
+                let sql = layer_sql(filter, bound, scoped);
+                let mut stmt = store
+                    .conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let plan: Vec<String> = (stmt.raw_query())
+                    .mapped(|r| r.get(3))
+                    .map(Result::unwrap)
+                    .collect();
+                let scans: Vec<&String> = plan.iter().filter(|l| l.starts_with("SCAN")).collect();
+                assert!(
+                    scans.iter().all(|l| l.starts_with("SCAN every ")),
+                    "{plan:#?}"
+                );
+            }
+        }
+        drop(store);
+        let left: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'sqlite_stat%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

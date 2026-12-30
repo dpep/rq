@@ -4430,8 +4430,8 @@ The full rewrite is once per store; during it a query's first answer took 160 ms
 reading against the rewrite's I/O), and its usage write waited out its 100 ms and was
 skipped. Chunks leave the file the size a rewrite does (71.8 MB both).
 
-*One wait per process, not per write.* A query has up to three bookkeeping writes —
-the branch-files cache, the usage count, the close-time `PRAGMA optimize` — and behind
+*One wait per process, not per write.* A query had up to three bookkeeping writes —
+the branch-files cache, the usage count, the close-time `PRAGMA optimize` (gone, D81) — and behind
 the rewrite each waited its own 100 ms, so the process exited ~240 ms after its answer
 (the 0.60.12 hunt: answer at 8–25 ms, exit at 234–388 ms). Now the first that finds the
 store busy marks it so for the process (`BOOKKEEPING_BUSY`, `Store::bookkeeping`), and
@@ -5489,3 +5489,55 @@ it held the best of several folded declarations, until the index catches up.
 
 *Reverses if:* the rounds show up in `--profile` on an unchanged tree, where there should
 be one.
+
+## D81 — The query planner gets no statistics
+
+**Adopted**, 2026-12-30. Every connection ran `PRAGMA optimize` as it closed. After a
+first search in a one-file repo that recorded a `symbols` table of 2 rows, both of them
+in one file, and the next first search, in rails, planned with it. A scan of `symbols` then
+costs what a seek does, so the planner scans it once per file: in the name index's rebuild,
+then again fetching candidates. Each is one statement, and the wait budget and Ctrl-C are
+only looked at between statements. Killed, it left the statistics for the next search.
+
+*The rule.* Nothing gathers statistics, and opening a database drops what an older rq
+left (`drop_stats`). Without them the planner uses fixed guesses, so a plan is a function
+of the SQL and the schema: the same on every machine and at every size, and the one the
+tests see, as their databases never had any.
+
+*`-a` needs its order written.* No index leads with `name_lower`, and without statistics
+an unscoped name lookup read all of `symbols`. The repositories now come first by
+`CROSS JOIN`, a seek each, which is the plan statistics gave.
+
+*Measured* (release builds on a busy machine, the commit before against this one):
+
+| | before | after |
+|---|---|---|
+| one-file repo, then the first search of rails | 35–79 s | 0.56–0.86 s |
+| `rq --index`, best of 3: rails, discourse | 0.65, 1.90 s | 0.59, 1.89 s |
+| `rq X` in rails, p50 | 42.1 M instructions, 14 ms | 41.4 M, 14 ms |
+| a miss in discourse, p50 | 51.1 M, 66 ms | 50.7 M, 63 ms |
+| four-letter prefix with `-a`, from django, p50 | 922 M, 132 ms | 942 M, 129 ms |
+
+1,728 queries over rails, discourse and django in a database of five repos (exact, prefix,
+fuzzy, one letter, a miss, each also with `-a`, and `--show`) give the same answers on
+copies of one database, apart from two whose lists run to thousands, where either build
+alone swaps a few tied rows from one run to the next. Before, that database had statistics
+taken from real repos, which is the best they do.
+
+*Rejected:*
+- **Pinning every join with `CROSS JOIN`.** It fixes the order, not how each table is
+  read. Under the one-file statistics `named_sql`, pinned already, still scans `symbols`
+  and `files` for each name, and so do the name index's rebuild and the check whether a
+  name is known (`names::known`), which has no join to pin. `INDEXED BY` can't name a
+  rowid lookup, which is what `files` needs.
+- **Better statistics**: `ANALYZE` at the end of a pass, or a fixed set written with the
+  schema. The next small repo in a shared database, or an older rq, writes over them.
+- **An authorizer that hides `sqlite_stat1` from the planner**, which would need no
+  write. SQLite loads the statistics with the authorizer off.
+
+*Left open.* Dropping the tables is a write. Behind a writer that holds the lock for more
+than 3 s, that one process still plans with them. An older rq sharing the database writes
+them again, and the next open drops them.
+
+*Reverses if:* a query needs a plan that depends on the data, where no single order is
+right for a small repo and a large one.

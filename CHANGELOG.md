@@ -16,6 +16,10 @@ and aren't listed; see `git log` for those.
   matches" when 211 files elsewhere defined a `go`. So did `rq Cart app` when `lib/` held
   the better of a class's two declarations. `total` now counts every match the
   filter keeps.
+- **The first search of a big repo no longer hangs when rq has only seen a tiny one.**
+  Searching a one-file repo and then rails took over a minute instead of a second, and
+  so did every search after it if you gave up. An index already in that state recovers
+  on the next search.
 - **`--show` prints the body of a definition indexed while it was looking.** When
   another rq read an edit in just as `--show` was about to report a miss, it printed
   the heading alone.

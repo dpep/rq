@@ -26,8 +26,8 @@ fn in_checkout(only: Option<Checkout>) -> String {
 
 /// The [`Walk`] statement over names: each key's rows by
 /// `(repository_id, name_lower)`. Every join is a `CROSS JOIN`, which SQLite
-/// takes in the order written: without `sqlite_stat1` (a fresh database) the
-/// planner otherwise loops over a checkout's files or a repo's symbols and
+/// takes in the order written: the planner, which has no statistics (DECISIONS
+/// D81), otherwise loops over a checkout's files or a repo's symbols and
 /// probes the keys inside, once per row.
 fn named_sql(only: Option<Checkout>) -> String {
     let joins = CANDIDATE_FROM
@@ -1123,10 +1123,9 @@ mod tests {
     }
 
     #[test]
-    fn batched_fetches_seek_each_key_without_table_stats() {
-        // A fresh database has no sqlite_stat1, and a statement prepared then
-        // keeps its plan: scanning rows once per key there made recall take
-        // minutes. The keys must be the only scan, and the outer loop.
+    fn batched_fetches_seek_each_key() {
+        // Scanning rows once per key made recall take minutes. The keys must
+        // be the only scan, and the outer loop.
         let store = Store::open_in_memory().unwrap();
         let plan = |sql: &str| -> Vec<String> {
             let mut stmt = store

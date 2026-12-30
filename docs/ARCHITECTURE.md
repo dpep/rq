@@ -120,6 +120,10 @@ WAL mode is mandatory — the background indexer writes while searches read.
 Reads go through a memory map (D8), so each connection's page cache is a small
 4 MB, holding mostly a writer's pages.
 
+The planner has no statistics, on purpose (D81): a query's plan depends on its text
+alone, so one that seeks in a test seeks everywhere. Don't run `ANALYZE` or
+`PRAGMA optimize`; where the planner's own order is wrong, a `CROSS JOIN` fixes it.
+
 ```sql
 PRAGMA journal_mode = WAL;
 
