@@ -240,14 +240,9 @@ pub(super) fn cmd_warm(path: Option<&str>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Inline warm budget on the search path. A *cap*, not a fixed delay:
-/// `index_budgeted` returns the moment a full sweep finishes, so small/medium
-/// repos index completely and pay only their real cost. The cap only bites a
-/// genuinely huge, never-indexed repo — where a bigger budget buys a much better
-/// first answer (a tiny budget can return nothing, since a git repo has no
-/// live-scan fallback). 500 ms is a one-time cold-cache cost, trivial next to
-/// scanning a large tree from scratch; the detached child and later queries
-/// fill in the rest.
+/// What `--symbols` warms for in the foreground, before [`deferred_warm_budget`].
+/// A *cap*, not a fixed delay: `index_budgeted` returns the moment a full sweep
+/// finishes, so it only bites a huge, never-indexed repo.
 pub(super) fn answer_warm_budget() -> Duration {
     env_budget("RQ_ANSWER_BUDGET_MS", 500)
 }

@@ -2801,7 +2801,8 @@ are wrong rather than improved, so a stale extraction would mislead.
 
 ## D52 — An answer from a half-built index says so, and a guess waits
 
-**Adopted**, 2026-09-30. `settled`, `disclose_warming` and the poll in `src/cli/query.rs`;
+**Adopted**, 2026-09-30. `held_back_by` and the poll in `src/cli/wait.rs`, `disclose_warming` in
+`src/cli/query.rs`;
 `begin_pass`/`passes` in `src/store/marks.rs`; e2e tests `a_prefix_match_from_a_partial_index_*`,
 `an_exact_match_from_a_partial_index_*`, `a_search_waits_on_another_process_*`.
 

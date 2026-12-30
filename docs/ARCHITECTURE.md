@@ -81,6 +81,9 @@ Language-agnostic core; language specifics quarantined under `lang/`.
 ```text
 src/
   cli/        # `rq <query>` default command, arg parsing, output
+    query.rs  # one search: what's asked, the steps from answer to exit
+    wait.rs   # waiting on an index still being filled, and when it may answer
+    fresh.rs  # whether what the index says is still true of the disk
   core/       # symbol model, repository identity, scoring — NO language specifics
   store/      # SQLite schema, migrations, queries (WAL mode)
   index/      # walker, incremental indexer, coverage tracking
@@ -715,11 +718,16 @@ The index is **never assumed complete**.
   scaled by the same `read / of` as an index hit (0 of the tree before a pass
   registers it), so one answer holds one confidence scale.
 - **Opportunistic extraction** grows coverage through normal use.
-- **Staleness:** a `content_hash` mismatch marks a file's symbols stale; search
+- **Staleness** is asked of two things, both in `cli/fresh.rs`. *The files under
+  the hits:* a `content_hash` mismatch marks a file's symbols stale; search
   lazily validates only the **top-N** results (stat, re-parse if changed) before
-  presenting — cheap because it touches a handful of files, not the index. A
-  changed file the walk no longer reaches (ignored since) isn't re-read: it
-  waits for a sweep to drop it, as every pass would (D62).
+  presenting — cheap because it touches a handful of files, not the index — and
+  ranks again if any changed; `--show` goes on until every body it prints is
+  from the content its row was read from (D80). A changed file the walk no longer
+  reaches (ignored since) isn't re-read: it waits for a sweep to drop it, as
+  every pass would (D62). *The worktree under a miss:* a name in no hit may be in
+  an edit, so a miss on a complete index is definitive only once `git status`
+  says nothing moved, and a search after that still finds nothing.
 
 Degradation ladder:
 
